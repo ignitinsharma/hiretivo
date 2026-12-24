@@ -3,8 +3,8 @@
 import { useQuery } from "@tanstack/react-query";
 
 interface GenerationQuota {
-  personalEligible:boolean;
-  personalOnly:boolean;
+  personalEligible: boolean;
+  personalOnly: boolean;
   allowed: boolean;
   used: number;
   limit: number;
@@ -23,8 +23,9 @@ async function fetchQuota(): Promise<GenerationQuota> {
   return res.json();
 }
 
-export function useGenerationQuota() {
+export function useGenerationQuota(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ["generation-quota"],
     queryFn: fetchQuota,
     staleTime: 60_000,

@@ -22,5 +22,3 @@ coverage
 docs
 .superpowers/
 .worktrees
-
-!.env.ai.example

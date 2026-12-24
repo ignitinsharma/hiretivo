@@ -13,14 +13,10 @@ import {
   type JobPreview,
 } from "@/lib/validations/apply-from-link.schema";
 import { parseJobFromUrl, parseJobFromText, isSupportedAtsDomain, isAshbyUrl } from "@/lib/ai/jd-parser";
-import {
-  extractCandidateSkillsFromJD,
-  reconcileAndInsertSkills,
-  type SkillCandidate,
-} from "@/lib/ai/skill-catalog-extractor";
+import { extractCandidateSkillsFromJD, reconcileAndInsertSkills } from "@/lib/ai/skill-catalog-extractor";
 import { slugifySkillName } from "@/lib/skills/canonicalize";
 import { SkillLevel } from "@/constants/enums";
-import { JobStatus } from "@/constants/enums";
+import { JobStatus, UserRole } from "@/constants/enums";
 
 function tryPreviewData(raw: unknown): JobPreview | null {
   if (!raw) return null;
@@ -28,8 +24,11 @@ function tryPreviewData(raw: unknown): JobPreview | null {
   return parsed.success ? parsed.data : null;
 }
 
-async function enrichAndLinkJobSkills(jobId: string, candidates: SkillCandidate[]): Promise<void> {
-  if (candidates.length === 0) return;
+/* Save both import formats atomically after resolving the job's skill IDs. */
+async function saveApplication(preview: JobPreview, seekerId: string, url?: string) {
+  const candidates = preview.skills.length
+    ? preview.skills.map((name) => ({ name, category: "tool" as const }))
+    : await extractCandidateSkillsFromJD(preview.description, seekerId);
   await reconcileAndInsertSkills(candidates);
   const allSkills = await prisma.skill.findMany({
     select: { id: true, name: true, aliases: true },
@@ -38,18 +37,30 @@ async function enrichAndLinkJobSkills(jobId: string, candidates: SkillCandidate[
   const skillIds = allSkills
     .filter((skill) => [skill.name, ...skill.aliases].some((name) => requested.has(slugifySkillName(name))))
     .map((skill) => skill.id);
-  if (skillIds.length > 0) {
-    await prisma.jobSkill.createMany({
-      data: skillIds.map((skillId) => ({
-        jobId,
-        skillId,
-        level: SkillLevel.INTERMEDIATE,
-      })),
-      skipDuplicates: true,
-    });
-  }
+  const application = await prisma.application.create({
+    data: {
+      seeker: { connect: { id: seekerId } },
+      status: "APPLIED",
+      matchScore: 0,
+      job: {
+        create: {
+          title: preview.title,
+          description: preview.description,
+          jobType: "FULL_TIME",
+          applyType: "EXTERNAL",
+          status: JobStatus.OPEN,
+          externalApplyUrl: url,
+          companyName: preview.company,
+          skills: { create: skillIds.map((skillId) => ({ skillId, level: SkillLevel.INTERMEDIATE })) },
+        },
+      },
+    },
+    select: { id: true, jobId: true },
+  });
+  return NextResponse.json({ preview, applicationId: application.id, jobId: application.jobId });
 }
 
+/* Preview a job posting or save the confirmed application. */
 export async function POST(req: Request) {
   try {
     const session = await auth();
@@ -57,6 +68,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    if (session.user.role !== UserRole.SEEKER)
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     if (!(await applyRateLimiter.limit(session.user.id)).success)
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     const body = await req.json().catch(() => null);
@@ -122,36 +135,7 @@ export async function POST(req: Request) {
         select: { id: true, jobId: true },
       });
       if (prior) return NextResponse.json({ preview, applicationId: prior.id, jobId: prior.jobId });
-      const candidates = jobData.skills.length
-        ? jobData.skills.map((name) => ({ name, category: "tool" as const }))
-        : await extractCandidateSkillsFromJD(jobData.description, session.user.id);
-      const job = await prisma.job.create({
-        data: {
-          title: jobData.title,
-          description: jobData.description,
-          jobType: "FULL_TIME",
-          applyType: "EXTERNAL",
-          status: JobStatus.OPEN,
-          companyName: jobData.company,
-        },
-      });
-
-      await enrichAndLinkJobSkills(job.id, candidates);
-
-      const application = await prisma.application.create({
-        data: {
-          jobId: job.id,
-          seekerId: session.user.id,
-          status: "APPLIED",
-          matchScore: 0,
-        },
-      });
-
-      return NextResponse.json({
-        preview,
-        applicationId: application.id,
-        jobId: job.id,
-      });
+      return await saveApplication(preview, session.user.id);
     }
 
     const parsed = ApplyFromLinkSchema.safeParse(body);
@@ -235,37 +219,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ preview });
     }
 
-    const candidates = jobData.skills.length
-      ? jobData.skills.map((name) => ({ name, category: "tool" as const }))
-      : await extractCandidateSkillsFromJD(jobData.description, session.user.id);
-    const job = await prisma.job.create({
-      data: {
-        title: jobData.title,
-        description: jobData.description,
-        jobType: "FULL_TIME",
-        applyType: "EXTERNAL",
-        status: JobStatus.OPEN,
-        externalApplyUrl: url,
-        companyName: jobData.company,
-      },
-    });
-
-    await enrichAndLinkJobSkills(job.id, candidates);
-
-    const application = await prisma.application.create({
-      data: {
-        jobId: job.id,
-        seekerId: session.user.id,
-        status: "APPLIED",
-        matchScore: 0,
-      },
-    });
-
-    return NextResponse.json({
-      preview,
-      applicationId: application.id,
-      jobId: job.id,
-    });
+    return await saveApplication(preview, session.user.id, url);
   } catch (error) {
     if (error instanceof AIError)
       return NextResponse.json(

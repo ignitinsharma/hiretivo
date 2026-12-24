@@ -180,12 +180,11 @@ export function CoverLetterPanel({ applicationId }: CoverLetterPanelProps) {
       {exhausted ? (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <p className="text-sm text-brand-foreground-muted mb-4">
-            You&apos;ve used all {coverLetterQuota?.limit} cover letter
-            generations this month.
+            {quota?.personalOnly ? "Reconnect your personal AI provider to continue." : `You’ve used all ${coverLetterQuota?.limit} cover letter generations this month.`}
           </p>
-          <Button variant="primary" size="sm" asChild>
+          {!quota?.personalOnly && <Button variant="primary" size="sm" asChild>
             <Link href="/pricing">Upgrade for more</Link>
-          </Button>
+          </Button>}
         </div>
       ) : (
         <div className="flex flex-col items-center justify-center py-16 text-center">

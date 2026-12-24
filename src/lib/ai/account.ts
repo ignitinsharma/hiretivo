@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { providers, providerIds, type Provider } from "@/lib/ai/providers";
+import { providerKeySchema, providers, providerIds, type Provider } from "@/lib/ai/providers";
 import { encrypt, decrypt, invalidate } from "@/lib/ai/credentials";
 import { AIError, complete } from "@/lib/ai/router";
 
@@ -8,12 +8,7 @@ const provider = z.custom<Provider>((v) => providerIds.includes(v as Provider));
 const target = z.object({ provider }).strict();
 const model = target.extend({ model: z.string().min(1).max(100) });
 const connect = model.extend({
-  apiKey: z
-    .string()
-    .trim()
-    .min(10)
-    .max(512)
-    .regex(/^[!-~]+$/),
+  apiKey: providerKeySchema,
 });
 const preference = z.object({ personalOnly: z.boolean(), fallbackConsent: z.boolean() }).strict();
 const patch = z.union([preference, model, target]);

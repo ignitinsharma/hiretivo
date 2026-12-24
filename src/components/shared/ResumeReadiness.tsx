@@ -1,6 +1,7 @@
 "use client";
 
 import { toast } from "sonner";
+import { ResumeParseStatus } from "@/constants/enums";
 import { useSession } from "next-auth/react";
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
@@ -11,7 +12,7 @@ import { uploadService } from "@/services/upload.service";
 
 interface ResumeStatus {
   file: { name: string; size: number; type: string } | null;
-  status: "parsed" | "unparsed" | "no_resume";
+  status: ResumeParseStatus;
 }
 
 /* The file stays accessible while parsing, including after a provider error. */
@@ -43,18 +44,18 @@ export function ResumeReadiness({
   const file = status.data?.file;
   const parse = useQuery({
     queryKey: ["resume-parse", session?.user?.id, status.dataUpdatedAt],
-    enabled: status.data?.status === "unparsed" && !status.isFetching && !upload.isPending,
+    enabled: status.data?.status === ResumeParseStatus.UNPARSED && !status.isFetching && !upload.isPending,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     queryFn: async () => {
       await apiClient.post("/resume/parse");
       if (client.getQueryState(statusKey)?.dataUpdatedAt === status.dataUpdatedAt)
-        client.setQueryData(statusKey, { file, status: "parsed" });
+        client.setQueryData(statusKey, { file, status: ResumeParseStatus.PARSED });
       return true;
     },
   });
-  const ready = status.data?.status === "parsed" && !status.isError && !upload.isPending;
+  const ready = status.data?.status === ResumeParseStatus.PARSED && !status.isError && !upload.isPending;
   useEffect(() => {
     onReady?.(ready);
   }, [onReady, ready]);

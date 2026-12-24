@@ -1,10 +1,21 @@
-'use client';
+"use client";
 
-import {enabled as providersEnabled} from "@/lib/ai/providers";
-import { ArrowUpRight, Lock, Sparkles, Users, Calendar, Brain, Clock, FileText, RefreshCw } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import { useGenerationQuota } from "@/hooks/use-generation-quota";
+import { enabled as providersEnabled } from "@/lib/ai/providers";
+import {
+  ArrowUpRight,
+  Lock,
+  Sparkles,
+  Users,
+  Calendar,
+  Brain,
+  Clock,
+  FileText,
+  RefreshCw,
+} from "lucide-react";
+import { useRouter } from "next/navigation";
 
-import { Button } from '@/components/ui/button';
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -12,23 +23,23 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog';
-import { useUIStore } from '@/store/use-ui-store';
+} from "@/components/ui/dialog";
+import { useUIStore } from "@/store/use-ui-store";
 
 const FEATURE_SETS: Record<string, { icon: React.ComponentType<{ className?: string }>; label: string }[]> = {
   resume_generation: [
-    { icon: Sparkles, label: '20 Resume Generations/mo' },
-    { icon: FileText, label: 'AI Cover Letters' },
-    { icon: RefreshCw, label: 'Unlimited Regenerations' },
-    { icon: Clock, label: 'Priority Generation' },
+    { icon: Sparkles, label: "20 Resume Generations/mo" },
+    { icon: FileText, label: "AI Cover Letters" },
+    { icon: RefreshCw, label: "Unlimited Regenerations" },
+    { icon: Clock, label: "Priority Generation" },
   ],
 };
 
 const DEFAULT_FEATURES = [
-  { icon: Brain, label: 'AI Candidate Summaries' },
-  { icon: Calendar, label: 'Schedule Interviews' },
-  { icon: Users, label: 'Talent Pool Access' },
-  { icon: Clock, label: '10 Active Job Posts' },
+  { icon: Brain, label: "AI Candidate Summaries" },
+  { icon: Calendar, label: "Schedule Interviews" },
+  { icon: Users, label: "Talent Pool Access" },
+  { icon: Clock, label: "10 Active Job Posts" },
 ];
 
 export function PaidFeatureModal() {
@@ -36,11 +47,38 @@ export function PaidFeatureModal() {
   const { paidFeatureModal, closePaidFeatureModal } = useUIStore();
   const { isOpen, title, description, feature } = paidFeatureModal;
 
+  const { data: quota } = useGenerationQuota(isOpen && feature === "resume_generation");
+  const reconnect = feature === "resume_generation" && quota?.personalOnly && !quota.personalEligible;
+  if (reconnect)
+    return (
+      <Dialog open={isOpen} onOpenChange={closePaidFeatureModal}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Personal AI unavailable</DialogTitle>
+            <DialogDescription>
+              Your account uses only your own API key. Reconnect your provider or change your usage
+              preference.
+            </DialogDescription>
+          </DialogHeader>
+          {providersEnabled && (
+            <Button
+              onClick={() => {
+                closePaidFeatureModal();
+                router.push("/settings?tab=ai");
+              }}
+            >
+              AI Providers
+            </Button>
+          )}
+        </DialogContent>
+      </Dialog>
+    );
+
   const features = feature ? (FEATURE_SETS[feature] ?? DEFAULT_FEATURES) : DEFAULT_FEATURES;
 
   const onUpgrade = () => {
     closePaidFeatureModal();
-    router.push('/pricing');
+    router.push("/pricing");
   };
 
   return (
@@ -56,10 +94,10 @@ export function PaidFeatureModal() {
             <Lock className="h-6 w-6" />
           </div>
           <DialogTitle className="text-center text-2xl font-semibold tracking-tight text-foreground">
-            {title || 'Unlock Pro Features'}
+            {title || "Unlock Pro Features"}
           </DialogTitle>
           <DialogDescription className="text-center text-[#868685]">
-            {description || 'Upgrade to Pro to access all features.'}
+            {description || "Upgrade to Pro to access all features."}
           </DialogDescription>
         </DialogHeader>
 
@@ -82,7 +120,17 @@ export function PaidFeatureModal() {
             Upgrade to Pro
             <ArrowUpRight className="ml-2 h-4 w-4" />
           </Button>
-          {providersEnabled && feature==="resume_generation" && <Button variant="secondary" onClick={()=>{closePaidFeatureModal();router.push("/settings?tab=ai")}}>Connect AI Provider</Button>}
+          {providersEnabled && feature === "resume_generation" && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                closePaidFeatureModal();
+                router.push("/settings?tab=ai");
+              }}
+            >
+              Connect AI Provider
+            </Button>
+          )}
           <Button variant="ghost" onClick={closePaidFeatureModal}>
             Maybe later
           </Button>

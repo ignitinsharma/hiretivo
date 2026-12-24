@@ -165,19 +165,30 @@ export async function runAI<T>(
     const { active } = await policy(userId);
     if (!active)
       throw new AIError("Connect or select an AI provider in Settings and authorize personal usage.", 402);
-    try {
-      const response = await complete(
-        { ...active, key: decrypt(active) },
-        prompt,
-        Math.max(1, Math.min(timeout * 2, deadline - Date.now())),
-      );
-      return { result: validate(response.content, false), personal: true };
-    } catch (error) {
-      if (error instanceof AIError) {
-        if (error.status === 401) await invalidate(active);
-        throw error;
+    const connection = { ...active, key: decrypt(active) };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await complete(
+          connection,
+          prompt,
+          Math.max(1, Math.min(timeout, deadline - Date.now())),
+        );
+        return { result: validate(response.content, false), personal: true };
+      } catch (error) {
+        const failure =
+          error instanceof AIError
+            ? error
+            : new AIError("Incomplete provider response. Retry or change models.", 422);
+        if (failure.status === 401) await invalidate(active);
+        if (attempt || [401, 402].includes(failure.status) || Date.now() >= deadline) throw failure;
+        const current = (await policy(userId)).active;
+        if (
+          !current ||
+          current.provider !== active.provider ||
+          current.updatedAt.getTime() !== active.updatedAt.getTime()
+        )
+          throw failure;
       }
-      throw new AIError("Could not process the provider response. Retry or reconnect in AI Providers.", 422);
     }
   };
   if (personalOnly || exhausted) return personalCall();

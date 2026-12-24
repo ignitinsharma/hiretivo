@@ -21,7 +21,7 @@ The commercial app was restored from commit `2a11d09b`. The previous deployment 
 
 ## Commercial AI providers
 
-[Example configuration](.env.ai.example) lists the platform settings. Set the platform OpenRouter key on the server. Replace old model overrides with the example values. Retired Gemini 2.5 Flash overrides are ignored. Users enter personal keys under **Settings → AI Providers**. Background ingestion always uses platform credentials.
+Set `OPENROUTER_API_KEY` on the server for platform requests. Model defaults and environment overrides are defined in [the model configuration](src/lib/openrouter.ts). Retired Gemini 2.5 Flash overrides are ignored. Users enter personal keys under **Settings → AI Providers**. Background ingestion always uses platform credentials.
 
 Before enabling the tab, confirm the commercial database has the two account tables in the personal AI migration. Generate a dedicated 32-byte secret once with `openssl rand -base64 32`. Store it as `AI_ENCRYPTION_KEY_V1` in the server secret manager. Keep it stable across redeployments and share it with the worker serving the same database. Use isolated secrets and databases for preview. Set `NEXT_PUBLIC_AI_PROVIDERS=true` at build time to enable the UI and API.
 

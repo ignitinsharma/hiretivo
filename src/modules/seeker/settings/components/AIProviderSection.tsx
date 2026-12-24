@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { providerIds, providers, type Provider } from "@/lib/ai/providers";
+import { providerKeySchema, providerIds, providers, type Provider } from "@/lib/ai/providers";
 
 interface State {
   connections: { provider: Provider; model: string; verifiedAt: string | null }[];
@@ -107,6 +107,10 @@ export function AIProviderSection() {
                     const form = new FormData(event.currentTarget);
                     const model = form.get("model");
                     const apiKey = String(form.get("key") || "").trim();
+                    if ((apiKey || !saved) && !providerKeySchema.safeParse(apiKey).success) {
+                      setNotice("Check your API key for missing characters or extra spaces.");
+                      return;
+                    }
                     event.currentTarget.reset();
                     void (apiKey
                       ? save("POST", { provider, model, apiKey })

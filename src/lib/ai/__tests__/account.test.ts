@@ -106,7 +106,9 @@ test(
     await assert.rejects(generate(), /Connect/);
     process.env.AI_PERSONAL_ROUTING = "true";
     for (status of [429, 503, 402]) {
+      const count: number = calls.length;
       await assert.rejects(generate());
+      assert.deepEqual(calls.slice(count), status === 402 ? ["personal"] : ["personal", "personal"]);
       assert.ok((await policy(userId)).active);
     }
     status = 200;

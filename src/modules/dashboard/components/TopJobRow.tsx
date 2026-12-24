@@ -215,7 +215,7 @@ export function TopJobRow() {
         isSaved={drawerJobId ? savedJobIds.has(drawerJobId) : false}
         generationStatus={drawerGenerationStatus}
         failureReason={drawerFailureReason}
-        applyLockedLabel={quotaBlocked ? "Upgrade plan" : undefined}
+        applyLockedLabel={quotaBlocked ? (quota?.personalOnly ? "Reconnect AI provider" : "Upgrade plan") : undefined}
       />
     </div>
   );

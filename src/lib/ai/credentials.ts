@@ -40,11 +40,16 @@ export function decrypt({
 
 /* Keep personal-only mode fail-closed even during a routing rollback. */
 export async function policy(userId?: string, loadKey = true) {
-  if (!enabled || !userId) return { personalOnly: false, active: null };
-  const pref = await prisma.userAIPreference.findUnique({ where: { userId } });
+  if (!userId) return { personalOnly: false, active: null };
+  // Hiding the settings UI must never change an existing billing preference.
+  const pref = await prisma.userAIPreference.findUnique({ where: { userId } }).catch((error) => {
+    if (!enabled && error.code === "P2021") return null;
+    throw error;
+  });
   const personalOnly = !!pref?.personalOnly;
   const provider = providerIds.find((id) => id === pref?.activeProvider);
   if (
+    !enabled ||
     !loadKey ||
     !provider ||
     !(personalOnly || pref?.fallbackConsent) ||
