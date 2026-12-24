@@ -1,5 +1,6 @@
 "use client";
 
+import { showGenerationError } from "@/components/shared/ResumeReadiness";
 import { Bookmark, ExternalLink, ArrowRight, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -45,7 +46,7 @@ export function SavedJobsModal({ open, onOpenChange }: SavedJobsModalProps) {
       const msg = e?.response?.data?.error ?? (e instanceof Error ? e.message : "Failed to start");
       if (msg.toLowerCase().includes("limit") || msg.toLowerCase().includes("upgrade")) {
         openPaidFeatureModal({ feature: "resume_generation", title: "Upgrade plan", description: msg });
-      } else toast.error(msg);
+      } else showGenerationError(msg);
     } finally {
       setApplyingId(null);
     }

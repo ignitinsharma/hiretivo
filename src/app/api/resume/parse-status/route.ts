@@ -1,3 +1,5 @@
+import { resumeInfo } from "@/lib/resume-file";
+import { dataFetchRateLimiter } from "@/lib/rate-limit";
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { UserRole } from "@/constants/enums";
@@ -18,6 +20,8 @@ export async function GET() {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    if (!(await dataFetchRateLimiter.limit(session.user.id)).success)
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     const [profile, masterResume] = await Promise.all([
       prisma.seekerProfile.findUnique({
         where: { userId: session.user.id },
@@ -29,17 +33,9 @@ export async function GET() {
       }),
     ]);
 
-    if (!profile?.resumeKey) {
-      return NextResponse.json({ status: "no_resume" });
-    }
-
-    if (!masterResume) {
-      return NextResponse.json({ status: "unparsed" });
-    }
-
-    return NextResponse.json({ status: "parsed" });
-  } catch (error) {
-    console.error("[parse-status] Error:", error);
-    return NextResponse.json({ status: "no_resume" }, { status: 200 });
+    const file = profile?.resumeKey ? resumeInfo(profile.resumeKey) : null;
+    return NextResponse.json({ file, status: masterResume ? "parsed" : file ? "unparsed" : "no_resume" });
+  } catch {
+    return NextResponse.json({ error: "Unable to check resume status." }, { status: 503 });
   }
 }

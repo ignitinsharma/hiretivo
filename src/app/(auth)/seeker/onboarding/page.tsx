@@ -1,3 +1,5 @@
+import { isRedirectError } from "next/dist/client/components/redirect";
+import { resumeInfo } from "@/lib/resume-file";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
@@ -9,6 +11,8 @@ import type {
   SeekerOnboardingStep,
   SeekerSituation,
 } from "@/modules/seeker-onboarding/types/seeker-onboarding.types";
+
+export const dynamic = "force-dynamic";
 
 export default async function SeekerOnboardingPage() {
   try {
@@ -72,10 +76,8 @@ export default async function SeekerOnboardingPage() {
             step3: {
               resume: profile?.resumeKey
                 ? {
-                    name: profile.resumeKey.split("/").pop() ?? "Resume",
-                    size: 0,
-                    type: "application/octet-stream",
-                    key: profile.resumeKey,
+                    ...resumeInfo(profile.resumeKey),
+                    key: "uploaded",
                     url: null,
                     file: null,
                   }
@@ -86,6 +88,7 @@ export default async function SeekerOnboardingPage() {
       </>
     );
   } catch (error) {
+    if (isRedirectError(error)) throw error;
     console.error("[onboarding] Page render failed:", error);
     return (
       <div className="flex min-h-screen items-center justify-center px-4">

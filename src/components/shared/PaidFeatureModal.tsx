@@ -1,5 +1,6 @@
 'use client';
 
+import {enabled as providersEnabled} from "@/lib/ai/providers";
 import { ArrowUpRight, Lock, Sparkles, Users, Calendar, Brain, Clock, FileText, RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -81,6 +82,7 @@ export function PaidFeatureModal() {
             Upgrade to Pro
             <ArrowUpRight className="ml-2 h-4 w-4" />
           </Button>
+          {providersEnabled && feature==="resume_generation" && <Button variant="secondary" onClick={()=>{closePaidFeatureModal();router.push("/settings?tab=ai")}}>Connect AI Provider</Button>}
           <Button variant="ghost" onClick={closePaidFeatureModal}>
             Maybe later
           </Button>

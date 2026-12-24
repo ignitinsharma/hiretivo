@@ -68,3 +68,6 @@ export function getRateLimitIp(req: Request): string {
     "unknown"
   );
 }
+
+/* Deduplicate simultaneous deliveries during the 60 second worker window. */
+export const generationRunLimiter=createRateLimiter("generation-run",1,"1 m");

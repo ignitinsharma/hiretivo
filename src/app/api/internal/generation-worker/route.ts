@@ -1,3 +1,4 @@
+import { dataFetchRateLimiter } from "@/lib/rate-limit";
 import { NextRequest, NextResponse } from "next/server";
 import { Receiver } from "@upstash/qstash";
 import { runApplicationGeneration } from "@/lib/generation/run-application-generation";
@@ -20,6 +21,9 @@ export async function POST(request: NextRequest) {
     });
     await receiver.verify({ signature, body, url: request.url });
     const message = parseGenerationJob(JSON.parse(body));
+    if (!(await dataFetchRateLimiter.limit(`generation-worker:${message.userId}`)).success) {
+      return NextResponse.json({ error: "Too many deliveries" }, { status: 429 });
+    }
     await runApplicationGeneration(message);
     return NextResponse.json({ ok: true });
   } catch (error) {

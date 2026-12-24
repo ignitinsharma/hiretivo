@@ -3,6 +3,8 @@
 import { useQuery } from "@tanstack/react-query";
 
 interface GenerationQuota {
+  personalEligible:boolean;
+  personalOnly:boolean;
   allowed: boolean;
   used: number;
   limit: number;

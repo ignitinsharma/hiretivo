@@ -1,19 +1,37 @@
-import { openrouter, getLiteAIModel } from "@/lib/openrouter";
-import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat";
-import { withRetry } from "@/lib/ai/with-retry";
+import { slugifySkillName } from "@/lib/skills/canonicalize";
+import { runAI, AIError } from "@/lib/ai/router";
 import { prisma } from "@/lib/prisma";
 
 const DENYLIST = new Set([
-  'communication', 'leadership', 'collaboration', 'problem-solving', 'problem solving',
-  'teamwork', 'mentoring', 'time management', 'critical thinking', 'attention to detail',
-  'organizational skills', 'interpersonal skills', 'analytical skills', 'adaptability',
-  'creativity', 'self-motivated', 'self motivated', 'fast-paced', 'fast paced',
-  'multitasking', 'agile', 'scrum', 'standup', 'sprint',
+  "communication",
+  "leadership",
+  "collaboration",
+  "problem-solving",
+  "problem solving",
+  "teamwork",
+  "mentoring",
+  "time management",
+  "critical thinking",
+  "attention to detail",
+  "organizational skills",
+  "interpersonal skills",
+  "analytical skills",
+  "adaptability",
+  "creativity",
+  "self-motivated",
+  "self motivated",
+  "fast-paced",
+  "fast paced",
+  "multitasking",
+  "agile",
+  "scrum",
+  "standup",
+  "sprint",
 ]);
 
 export interface SkillCandidate {
   name: string;
-  category: 'language' | 'framework' | 'database' | 'cloud' | 'tool' | 'platform';
+  category: "language" | "framework" | "database" | "cloud" | "tool" | "platform";
 }
 
 export interface ReconcileResult {
@@ -22,12 +40,9 @@ export interface ReconcileResult {
   rejected: Array<{ name: string; reason: string }>;
 }
 
-function deriveSlug(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-}
-
-function normalizeName(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+const deriveSlug = slugifySkillName;
+function normalizeName(name: string) {
+  return slugifySkillName(name).replace(/-/g, "");
 }
 
 const EXTRACTION_PROMPT = {
@@ -53,53 +68,31 @@ Output ONLY a valid JSON object with this exact shape:
 
 export async function extractCandidateSkillsFromJD(
   jdText: string,
+  userId?: string,
 ): Promise<SkillCandidate[]> {
-  const text = jdText.slice(0, 5000);
-
   try {
-    const completion = await withRetry(async (signal) => {
-      return await openrouter.chat.completions.create({
-        model: getLiteAIModel(),
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: EXTRACTION_PROMPT.system },
-          { role: "user", content: text },
-        ],
-        temperature: 0.1,
-        max_tokens: 1000,
-        reasoning: { effort: "low" },
-      } as ChatCompletionCreateParamsNonStreaming, { signal });
-    }, { timeoutMs: 30_000, maxRetries: 0 });
-
-    const raw = completion?.choices?.[0]?.message?.content ?? "";
-    if (!raw || !raw.trim()) {
-      console.warn("[skill-catalog-extractor] LLM returned empty content");
-      return [];
-    }
-    const parsed = JSON.parse(raw);
-    const skills = parsed.skills ?? [];
-
-    if (!Array.isArray(skills)) {
-      console.warn("[skill-catalog-extractor] LLM response skills is not an array:", typeof skills);
-      return [];
-    }
-
-    return skills.filter(
-      (s: unknown): s is SkillCandidate =>
-        typeof s === "object" &&
-        s !== null &&
-        typeof (s as SkillCandidate).name === "string" &&
-        typeof (s as SkillCandidate).category === "string",
+    const { result } = await runAI(
+      "text",
+      { system: EXTRACTION_PROMPT.system, user: jdText.slice(0, 5000), temperature: 0.1, max_tokens: 1000 },
+      (raw) => {
+        const { skills } = JSON.parse(raw);
+        if (
+          !Array.isArray(skills) ||
+          !skills.every((s) => typeof s?.name === "string" && typeof s.category === "string")
+        )
+          throw new AIError();
+        return skills as SkillCandidate[];
+      },
+      userId,
     );
-  } catch (err) {
-    console.error("[skill-catalog-extractor] AI call failed:", err);
+    return result;
+  } catch (error) {
+    if (userId) throw error;
     return [];
   }
 }
 
-export async function reconcileAndInsertSkills(
-  candidates: SkillCandidate[],
-): Promise<ReconcileResult> {
+export async function reconcileAndInsertSkills(candidates: SkillCandidate[]): Promise<ReconcileResult> {
   const result: ReconcileResult = { created: [], aliasesAdded: [], rejected: [] };
 
   if (candidates.length === 0) return result;
@@ -116,7 +109,7 @@ export async function reconcileAndInsertSkills(
   for (const candidate of candidates) {
     const normalized = candidate.name.toLowerCase().trim();
 
-    if (normalized.length < 2) {
+    if (normalized.length < 2 && !["c", "r"].includes(normalized)) {
       result.rejected.push({ name: candidate.name, reason: "too short" });
       continue;
     }
@@ -129,15 +122,11 @@ export async function reconcileAndInsertSkills(
     const exactMatch = existing.find((s) => s.name.toLowerCase() === normalized);
     if (exactMatch) continue;
 
-    const aliasMatch = existing.find((s) =>
-      s.aliases.some((a) => a.toLowerCase() === normalized),
-    );
+    const aliasMatch = existing.find((s) => s.aliases.some((a) => a.toLowerCase() === normalized));
     if (aliasMatch) continue;
 
     const candidateNorm = normalizeName(candidate.name);
-    const closeMatch = existing.find(
-      (s) => normalizeName(s.name) === candidateNorm,
-    );
+    const closeMatch = existing.find((s) => normalizeName(s.name) === candidateNorm);
     if (closeMatch) {
       const alias = candidate.name;
       if (!toAlias.some((a) => a.skillId === closeMatch.id && a.alias === alias)) {

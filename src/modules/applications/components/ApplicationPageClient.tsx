@@ -1,4 +1,5 @@
 "use client";
+import {ResumeReadiness} from "@/components/shared/ResumeReadiness";
 
 import { useState, useRef, useEffect } from "react";
 import dynamic from "next/dynamic";
@@ -283,12 +284,12 @@ export function ApplicationPageClient() {
             description: `You&apos;ve used all ${json.limit ?? quota?.limit} generations this month. Upgrade to generate more tailored resumes.`,
           });
         } else {
-          toast.error(json.error ?? "Regeneration failed");
+          toast.error(json.message??json.error ?? "Regeneration failed");
         }
         setPrevMatchMeta(null);
         return;
       }
-      toast.success("Resume regenerated");
+      if(json.status==="FAILED")toast.error(json.failureReason??"Generation failed");else toast.success(json.status==="GENERATING"?"Generating resume…":"Resume regenerated");
       queryClient.invalidateQueries({ queryKey: ["application", applicationId] });
     } catch {
       toast.error("Failed to regenerate resume");
@@ -304,6 +305,7 @@ export function ApplicationPageClient() {
     try {
       const next = JSON.parse(JSON.stringify(resumeDoc)) as ResumeDocument;
       next.missingSkills = (next.missingSkills ?? []).filter((s) => s !== skill);
+      if(!next.skills.categories.length)next.skills.categories.push({name:"Skills",items:[]});
       const catIdx = findBestCategory(skill, next.skills.categories);
       next.skills.categories[catIdx] = {
         ...next.skills.categories[catIdx],
@@ -835,6 +837,7 @@ export function ApplicationPageClient() {
               </div>
             </div>
 
+            {!resumeDoc&&<ResumeReadiness/>}
             {resumeDoc && (
               <div className="border-t border-brand-border px-5 py-4">
                 <AiRewritePanel
@@ -853,7 +856,7 @@ export function ApplicationPageClient() {
               {activeTab === "resume" ? (
                 resumeDoc ? (
                   <div>
-                    {resumeDoc.missingSkills && resumeDoc.missingSkills.length > 0 && (
+                    {meta?.missingKeywords && meta.missingKeywords.length > 0 && (
                       <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 mb-3">
                         <div className="flex items-center gap-2 mb-2">
                           <Info className="h-4 w-4 text-amber-600 shrink-0" />
@@ -862,7 +865,7 @@ export function ApplicationPageClient() {
                           </p>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                          {resumeDoc.missingSkills.map((skill) => (
+                          {meta.missingKeywords.map((skill) => (
                             <span
                               key={skill}
                               className="inline-flex items-center gap-1 rounded-md bg-amber-100 border border-amber-200 px-2 py-0.5 text-xs text-amber-900"

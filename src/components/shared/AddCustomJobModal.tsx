@@ -1,14 +1,10 @@
 "use client";
 
+import { ResumeReadiness } from "@/components/shared/ResumeReadiness";
+import { enabled as providersEnabled } from "@/lib/ai/providers";
 import React, { useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,15 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { useUIStore } from "@/store/use-ui-store";
 import { cn } from "@/lib/utils";
-import {
-  Link,
-  FileText,
-  Loader2,
-  AlertCircle,
-  CheckCircle2,
-  ExternalLink,
-  Sparkles,
-} from "lucide-react";
+import { Link, FileText, Loader2, AlertCircle, CheckCircle2, ExternalLink, Sparkles } from "lucide-react";
 
 type Tab = "url" | "text";
 type State = "idle" | "fetching" | "preview" | "error" | "confirming";
@@ -62,6 +50,9 @@ export function AddCustomJobModal() {
   const [error, setError] = useState<string | null>(null);
   const [showFullJd, setShowFullJd] = useState(false);
   const [unsupportedAts, setUnsupportedAts] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [confirmed, setConfirmed] = useState("");
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [preview, setPreview] = useState<JobPreview | null>(null);
 
   const [url, setUrl] = useState("");
@@ -74,6 +65,9 @@ export function AddCustomJobModal() {
     setState("idle");
     setError(null);
     setUnsupportedAts(false);
+    setReady(false);
+    setSavedId(null);
+    setConfirmed("");
     setPreview(null);
     setShowFullJd(false);
     setUrl("");
@@ -113,6 +107,9 @@ export function AddCustomJobModal() {
             setTab("text");
             setState("idle");
             setError(null);
+            setReady(false);
+            setSavedId(null);
+            setConfirmed("");
             setPreview(null);
             setShowFullJd(false);
             return;
@@ -167,89 +164,95 @@ export function AddCustomJobModal() {
   }, [description]);
 
   const handleConfirm = useCallback(async () => {
-    if (!preview) return;
+    if (!preview || !ready || state === "confirming") return;
+    const confirmedSkills = confirmed
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (confirmedSkills.length > 20 || confirmedSkills.some((s) => s.length > 80)) {
+      setError("Enter up to 20 skills of at most 80 characters each.");
+      return;
+    }
     setState("confirming");
-
+    setError(null);
     try {
-      const body = {
-        ...(tab === "url"
-          ? { url: url.trim() }
-          : { pastedText: description.trim() }),
-        previewOnly: false,
-        previewData: preview,
-      };
-
-      const res = await fetch("/api/seeker/apply/from-link", {
+      let id = savedId;
+      if (!id) {
+        const res = await fetch("/api/seeker/apply/from-link", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(tab === "url" ? { url: url.trim() } : { pastedText: description.trim() }),
+            previewOnly: false,
+            previewData: preview,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.applicationId) throw new Error(data.error ?? "Could not save job.");
+        id = data.applicationId;
+        setSavedId(id);
+      }
+      const res = await fetch(`/api/applications/${id}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ confirmedSkills, initialGeneration: true }),
       });
-
       const data = await res.json();
-
-      if (!res.ok) {
-        setError(data.error ?? "Failed to save job.");
-        setState("error");
-        return;
-      }
-
-      const generateRes = await fetch(`/api/applications/${data.applicationId}/generate`, {
-        method: "POST",
-      });
-      const generateData = await generateRes.json();
-      if (!generateRes.ok) {
-        setError(generateData.message ?? generateData.error ?? "Could not start resume generation.");
-        setState("error");
-        return;
-      }
-
+      if (!res.ok || data.status === "FAILED")
+        throw new Error(
+          data.failureReason ?? data.message ?? data.error ?? "Could not start resume generation.",
+        );
       handleClose();
-      router.push(`/applications/${data.applicationId}`);
-    } catch {
-      setError("Network error. Please try again.");
-      setState("error");
+      router.push(`/applications/${id}`);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Network error. Please retry.");
+      setState("preview");
     }
-  }, [preview, tab, url, description, handleClose, router]);
+  }, [preview, ready, state, confirmed, savedId, tab, url, description, handleClose, router]);
 
   const handleSwitchToText = useCallback(() => {
+    if (preview) setDescription(preview.description);
     setTab("text");
     setState("idle");
     setError(null);
+    setReady(false);
+    setSavedId(null);
+    setConfirmed("");
     setPreview(null);
     setShowFullJd(false);
-  }, []);
+  }, [preview]);
+
+  const providerAction = providersEnabled && error && /provider|reconnect/i.test(error) && (
+    <a
+      className="font-medium text-brand-primary underline"
+      href="/settings?tab=ai"
+      target="_blank"
+      rel="noreferrer"
+    >
+      Connect AI Provider
+    </a>
+  );
 
   return (
     <Dialog open={isAddCustomJobModalOpen} onOpenChange={handleClose}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg rounded-xl border border-brand-border bg-white p-6">
         <DialogHeader>
-          <DialogTitle className="text-xl font-bold text-brand-foreground">
-            Add Custom Job
-          </DialogTitle>
+          <DialogTitle className="text-xl font-bold text-brand-foreground">Add Custom Job</DialogTitle>
           <DialogDescription className="text-brand-foreground-muted">
             Add a job you found outside Hiretivo to generate a tailored resume.
           </DialogDescription>
         </DialogHeader>
 
         {(state === "preview" || state === "confirming") && preview ? (
-          <div
-            className={cn(
-              "space-y-5 overflow-y-auto",
-              showFullJd ? "max-h-[85vh]" : "max-h-[70vh]",
-            )}
-          >
+          <div className={cn("space-y-5 overflow-y-auto", showFullJd ? "max-h-[85vh]" : "max-h-[70vh]")}>
             <div className="rounded-xl border border-brand-border bg-brand-surface p-5 space-y-4">
               <div className="flex items-start gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-primary/10">
                   <Sparkles className="h-5 w-5 text-brand-primary" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <h3 className="font-bold text-brand-foreground truncate">
-                    {preview.title}
-                  </h3>
-                  <p className="text-sm text-brand-foreground-muted">
-                    {preview.company}
-                  </p>
+                  <h3 className="font-bold text-brand-foreground truncate">{preview.title}</h3>
+                  <p className="text-sm text-brand-foreground-muted">{preview.company}</p>
                 </div>
               </div>
 
@@ -284,12 +287,27 @@ export function AddCustomJobModal() {
                   {showFullJd ? "Show Less" : "See More JD"}
                 </button>
               )}
-                </div>
+            </div>
 
+            <ResumeReadiness onReady={setReady} />
+            <div className="space-y-2">
+              <Label htmlFor="confirmed-skills">Additional skills you have (optional)</Label>
+              <Input
+                id="confirmed-skills"
+                placeholder="Separate skills with commas"
+                value={confirmed}
+                onChange={(e) => setConfirmed(e.target.value)}
+                disabled={state === "confirming"}
+              />
+              <p className="text-xs text-brand-foreground-muted">
+                These skills will only be added to this tailored resume.
+              </p>
+            </div>
             {error && (
               <p className="flex items-start gap-2 text-sm text-brand-danger">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 {error}
+                {providerAction}
               </p>
             )}
 
@@ -298,7 +316,7 @@ export function AddCustomJobModal() {
                 variant="secondary"
                 className="flex-1"
                 onClick={handleSwitchToText}
-                disabled={state === "confirming"}
+                disabled={!!savedId || state === "confirming"}
               >
                 Edit
               </Button>
@@ -306,7 +324,7 @@ export function AddCustomJobModal() {
                 variant="primary"
                 className="flex-1"
                 onClick={handleConfirm}
-                disabled={state === "confirming"}
+                disabled={!ready || state === "confirming"}
               >
                 {state === "confirming" ? (
                   <>
@@ -327,7 +345,11 @@ export function AddCustomJobModal() {
             <div className="flex rounded-lg border border-brand-border p-0.5">
               <button
                 type="button"
-                onClick={() => { setTab("url"); setState("idle"); setError(null); }}
+                onClick={() => {
+                  setTab("url");
+                  setState("idle");
+                  setError(null);
+                }}
                 className={cn(
                   "flex-1 rounded-md px-4 py-2 text-sm font-medium transition-colors",
                   tab === "url"
@@ -340,7 +362,11 @@ export function AddCustomJobModal() {
               </button>
               <button
                 type="button"
-                onClick={() => { setTab("text"); setState("idle"); setError(null); }}
+                onClick={() => {
+                  setTab("text");
+                  setState("idle");
+                  setError(null);
+                }}
                 className={cn(
                   "flex-1 rounded-md px-4 py-2 text-sm font-medium transition-colors",
                   tab === "text"
@@ -375,11 +401,7 @@ export function AddCustomJobModal() {
                         {"logo" in ats && (
                           <div className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded border border-brand-border bg-brand-surface">
                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={ats.logo}
-                              alt={ats.name}
-                              className="h-full w-full object-contain"
-                            />
+                            <img src={ats.logo} alt={ats.name} className="h-full w-full object-contain" />
                           </div>
                         )}
                         <span className="text-xs font-medium text-brand-foreground">{ats.name}</span>
@@ -396,6 +418,7 @@ export function AddCustomJobModal() {
                     <p className="flex items-start gap-2 text-sm text-brand-danger">
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                       {error}
+                      {providerAction}
                     </p>
                   </div>
                 )}
@@ -450,6 +473,7 @@ export function AddCustomJobModal() {
                     <p className="flex items-start gap-2 text-sm text-brand-danger">
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                       {error}
+                      {providerAction}
                     </p>
                   </div>
                 )}

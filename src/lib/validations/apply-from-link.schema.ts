@@ -25,8 +25,8 @@ export interface JobPreview {
 }
 
 export const JobPreviewSchema = z.object({
-  title: z.string(),
-  company: z.string(),
-  description: z.string(),
-  skills: z.array(z.string()),
+  title: z.string().trim().min(1).max(200),
+  company: z.string().trim().min(1).max(200),
+  description: z.string().trim().min(50).max(50000),
+  skills: z.array(z.string().trim().min(1).max(120)).max(200),
 });

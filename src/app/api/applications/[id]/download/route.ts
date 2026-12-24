@@ -1,3 +1,4 @@
+import { dataFetchRateLimiter } from "@/lib/rate-limit";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
@@ -14,6 +15,9 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!(await dataFetchRateLimiter.limit(`download:${session.user.id}`)).success) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
   const { id } = await params;
 

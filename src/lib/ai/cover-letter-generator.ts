@@ -1,19 +1,17 @@
-import { openrouter, getResumeModel } from "@/lib/openrouter";
-import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat";
-import { withRetry } from "@/lib/ai/with-retry";
+import { runAI, AIError } from "@/lib/ai/router";
 import { buildCoverLetterPrompt } from "@/lib/ai-prompts";
 import type { ResumeDocument } from "@/lib/validations/resume.schema";
 import type { CoverLetterInput, CoverLetterOutput } from "@/lib/ai-prompts";
 
 export type CoverLetterResult =
-  | { status: "success"; content: string; raw: CoverLetterOutput }
+  | { status: "success"; content: string; personal: boolean; raw: CoverLetterOutput }
   | { status: "ai_error"; reason: "timeout" | "malformed_response" }
   | { status: "validation_error"; details: string };
 
 /*
  * generateCoverLetter
  * Generates a tailored cover letter from a resume JSON, job description, job title, and company name.
- * JSON parsing runs inside withRetry so malformed responses trigger a fresh AI call.
+ * JSON parsing runs inside runAI so malformed responses trigger a fresh AI call.
  * @param resumeJson - The parsed ResumeDocument (already validated)
  * @param jdText - Full job description text
  * @param jobTitle - Job title for personalization
@@ -25,6 +23,8 @@ export async function generateCoverLetter(
   jdText: string,
   jobTitle: string,
   company: string,
+  userId: string,
+  exhausted: boolean,
 ): Promise<CoverLetterResult> {
   const input: CoverLetterInput = {
     jobTitle,
@@ -36,9 +36,7 @@ export async function generateCoverLetter(
     experience: resumeJson.experience.slice(0, 3).map((exp) => ({
       title: exp.title,
       company: exp.company,
-      period: [exp.startDate, exp.endDate ?? (exp.current ? "Present" : null)]
-        .filter(Boolean)
-        .join(" – "),
+      period: [exp.startDate, exp.endDate ?? (exp.current ? "Present" : null)].filter(Boolean).join(" – "),
       bullets: exp.bullets.slice(0, 3).map((b) => b.text),
     })),
     projects: resumeJson.projects.slice(0, 2).map((proj) => ({
@@ -49,36 +47,29 @@ export async function generateCoverLetter(
 
   const { system, user } = buildCoverLetterPrompt(input);
 
-  const parsed = await withRetry(async (signal) => {
-    const completion = await openrouter.chat.completions.create({
-      model: getResumeModel(),
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      max_tokens: 800,
-      temperature: 0.7,
-      reasoning: { effort: "low" },
-    } as ChatCompletionCreateParamsNonStreaming, { signal });
-    const text = completion.choices?.[0]?.message?.content;
-    if (!text) return null;
+  const { result: parsed, personal } = await runAI(
+    "generation",
+    { system, user, max_tokens: 800, temperature: 0.7 },
+    (text) => {
+      const cleaned = text
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "");
 
-    const cleaned = text
-      .trim()
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/i, "");
-
-    const obj = JSON.parse(cleaned) as CoverLetterOutput;
-    if (!obj.greeting || !obj.body_paragraphs || !obj.closing || !obj.signoff) return null;
-
-    return obj;
-  }, { timeoutMs: 25_000, maxRetries: 1 });
-
-  if (!parsed) {
-    console.error("[cover-letter-generator] Failed after retries — AI returned unparseable or incomplete JSON");
-    return { status: "ai_error", reason: "malformed_response" };
-  }
-
+      const obj = JSON.parse(cleaned) as CoverLetterOutput;
+      if (
+        !Array.isArray(obj.body_paragraphs) ||
+        !obj.body_paragraphs.length ||
+        ![obj.greeting, ...obj.body_paragraphs, obj.closing, obj.signoff].every(
+          (s) => typeof s === "string" && s.trim(),
+        )
+      )
+        throw new AIError();
+      return obj;
+    },
+    userId,
+    exhausted,
+  );
   const content = [
     parsed.subject ? `Subject: ${parsed.subject}` : null,
     parsed.greeting,
@@ -88,7 +79,9 @@ export async function generateCoverLetter(
     parsed.closing,
     "",
     parsed.signoff,
-  ].filter((line): line is string => line !== null).join("\n");
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
 
-  return { status: "success", content, raw: parsed };
+  return { status: "success", content, personal, raw: parsed };
 }

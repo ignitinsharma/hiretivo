@@ -47,7 +47,10 @@ export async function POST(req: NextRequest) {
 
   const parsed = ensureSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Validation failed" }, { status: 400 });
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? "Validation failed" },
+      { status: 400 },
+    );
   }
 
   const { jobId } = parsed.data;
@@ -64,18 +67,20 @@ export async function POST(req: NextRequest) {
     where: { jobId_seekerId: { jobId, seekerId: session.user.id } },
     select: { id: true },
   });
-  if (existing) {
-    return NextResponse.json({ id: existing.id }, { status: 200 });
-  }
 
   const seekerProfile = await prisma.seekerProfile.findUnique({
     where: { userId: session.user.id },
     select: { id: true, resumeKey: true },
   });
-  if (!seekerProfile?.resumeKey) {
-    return NextResponse.json({ error: "Upload your resume in Settings before generating. Go to /settings to continue." }, { status: 400 });
+  if (
+    !seekerProfile ||
+    (!seekerProfile.resumeKey &&
+      !(await prisma.masterResume.findUnique({ where: { userId: session.user.id }, select: { id: true } })))
+  ) {
+    return NextResponse.json({ error: "Upload your resume to get started." }, { status: 400 });
   }
 
+  if (existing) return NextResponse.json({ id: existing.id });
   let matchScore = 0;
   const jobMatch = await prisma.jobMatch.findUnique({
     where: { jobId_seekerProfileId: { jobId, seekerProfileId: seekerProfile.id } },

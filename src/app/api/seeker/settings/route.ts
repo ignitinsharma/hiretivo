@@ -1,3 +1,4 @@
+import {resumeInfo} from "@/lib/resume-file";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { SkillLevel, UserRole } from "@/constants/enums";
@@ -266,6 +267,7 @@ export async function GET() {
     data: {
       ...userFields,
       ...profileFields,
+      resumeKey:profileFields.resumeKey?resumeInfo(profileFields.resumeKey).name:null,
       city,
       state: derivedState,
       skills: skills.map((s) => s.skill),

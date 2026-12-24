@@ -24,6 +24,7 @@ interface StepResumeProps {
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const ALLOWED_TYPES = [
   "application/pdf",
+  "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ];
 
@@ -43,7 +44,7 @@ export function StepResume({ onBack, onComplete }: StepResumeProps) {
       setUploadError(null);
 
       if (!ALLOWED_TYPES.includes(file.type)) {
-        setError("Please upload a PDF or DOCX file");
+        setError("Please upload a PDF, DOC or DOCX file");
         return;
       }
 
@@ -236,7 +237,7 @@ export function StepResume({ onBack, onComplete }: StepResumeProps) {
             >
               <input
                 type="file"
-                accept=".pdf,.docx"
+                accept=".pdf,.doc,.docx"
                 onChange={handleInputChange}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
@@ -247,7 +248,7 @@ export function StepResume({ onBack, onComplete }: StepResumeProps) {
                 Click to upload or drag and drop
               </p>
               <p className="text-sm text-muted-foreground">
-                PDF, DOCX (Max 5MB)
+                PDF, DOC, DOCX (Max 5MB)
               </p>
             </div>
           )}

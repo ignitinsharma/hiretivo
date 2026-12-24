@@ -102,6 +102,8 @@ enum PipelineStage {
 }
 
 model User {
+  aiProviders UserAIProvider[]
+  aiPreference UserAIPreference?
   id            String    @id @default(cuid())
   name          String?
   email         String?   @unique
@@ -579,4 +581,25 @@ model Setting {
   key       String   @id
   value     String
   updatedAt DateTime @updatedAt
+}
+
+model UserAIProvider {
+  userId       String
+  provider     String
+  encryptedKey String
+  model        String
+  verifiedAt   DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, provider])
+}
+
+model UserAIPreference {
+  userId          String @id
+  activeProvider  String?
+  personalOnly    Boolean @default(false)
+  fallbackConsent Boolean @default(false)
+  user            User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

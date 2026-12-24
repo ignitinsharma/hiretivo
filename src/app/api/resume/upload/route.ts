@@ -1,14 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { UserRole } from "@/constants/enums";
-import { prisma } from "@/lib/prisma";
-import { R2_KEYS, uploadFile } from "@/lib/r2";
+
+import { saveResume, documentMime } from "@/lib/resume-file";
 import { resumeUploadLimiter } from "@/lib/rate-limit";
-import {
-  RESUME_MAX_BYTES,
-  RESUME_MIME_TYPES,
-} from "@/lib/validations/upload.schema";
-import { sniffedTypeAllowed } from "@/lib/validations/file-signature";
+import { RESUME_MAX_BYTES, RESUME_MIME_TYPES } from "@/lib/validations/upload.schema";
 
 /*
  * POST /api/resume/upload
@@ -45,37 +41,16 @@ export async function POST(req: NextRequest) {
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (!sniffedTypeAllowed(bytes, "document")) {
+    if (documentMime(bytes) !== file.type) {
       return NextResponse.json(
         { error: "File content does not match an allowed document type" },
         { status: 400 },
       );
     }
 
-    const r2configured = !!(process.env.R2_ACCOUNT_ID && process.env.R2_ACCESS_KEY_ID && process.env.R2_SECRET_ACCESS_KEY);
-    let key: string;
-
-    if (r2configured) {
-      key = R2_KEYS.resume(session.user.id);
-      await uploadFile(file, key);
-    } else {
-      const base64 = Buffer.from(bytes).toString("base64");
-      key = `data:${file.type};base64,${base64}`;
-    }
-
-    await prisma.seekerProfile.update({
-      where: { userId: session.user.id },
-      data: { resumeKey: key },
-    });
-
-    // ponytail: force re-parse on next dashboard load for the new resume
-    await prisma.masterResume.delete({ where: { userId: session.user.id } }).catch(() => {});
-
-    return NextResponse.json({
-      data: { key },
-    });
-  } catch (error) {
-    console.error("[upload] Error:", error);
+    const info = await saveResume(session.user.id, file, bytes);
+    return NextResponse.json({ data: { ...info, key: info.name, url: "/api/upload/resume/view" } });
+  } catch {
     return NextResponse.json({ error: "Failed to upload resume. Please try again." }, { status: 500 });
   }
 }

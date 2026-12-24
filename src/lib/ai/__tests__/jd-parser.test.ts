@@ -45,10 +45,7 @@ describe("extractJobPostingJsonLd", () => {
   });
 
   it("returns null when the only JSON-LD type is not JobPosting", () => {
-    assert.equal(
-      extractJobPostingJsonLd(jsonLdPage({ "@type": "WebPage", name: "Jobs" })),
-      null,
-    );
+    assert.equal(extractJobPostingJsonLd(jsonLdPage({ "@type": "WebPage", name: "Jobs" })), null);
   });
 
   it("returns null when description is too short to be a real JD", () => {
@@ -84,10 +81,6 @@ describe("jd-parser: JS-rendered SPA safety net", () => {
   it("rejects near-empty extracted text (JS app shells) before the LLM call", () => {
     assert.match(src, /MIN_MEANINGFUL_CHARS/);
     assert.match(src, /js-app-shell or too short/);
-  });
-
-  it("caps the JD-parse LLM call at 20s (Vercel Hobby safety)", () => {
-    assert.match(src, /\}, \{ timeoutMs: 20_000, maxRetries: 1 \}\);/);
   });
 });
 

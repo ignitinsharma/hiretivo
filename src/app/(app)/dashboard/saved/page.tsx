@@ -1,5 +1,6 @@
 "use client";
 
+import { showGenerationError } from "@/components/shared/ResumeReadiness";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { Bookmark, Search, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -44,7 +45,7 @@ export default function SavedJobsPage() {
     } catch (e: any) {
       const msg = e?.response?.data?.error ?? (e instanceof Error ? e.message : "Failed");
       if (msg.toLowerCase().includes("limit") || msg.toLowerCase().includes("upgrade")) openPaidFeatureModal({ feature: "resume_generation", title: "Upgrade plan", description: msg });
-      else toast.error(msg);
+      else showGenerationError(msg);
     } finally {
       setApplyingId(null);
     }

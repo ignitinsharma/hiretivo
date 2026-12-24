@@ -127,7 +127,7 @@ function categoryMatchScore(
  */
 export function mergeJdSkills(doc: ResumeDocument, jdSkills: string[]): ResumeDocument {
   const categories = doc.skills?.categories;
-  if (!jdSkills.length || !categories?.length) return doc;
+  if (!jdSkills.length || !categories) return doc;
 
   const toolsCat =
     categories.find(
@@ -143,7 +143,7 @@ export function mergeJdSkills(doc: ResumeDocument, jdSkills: string[]): ResumeDo
   for (const raw of jdSkills) {
     if (added >= MAX_JD_SKILL_ADDITIONS) break;
     const name = raw.trim();
-    if (name.length < 2) continue;
+    if (!name.length) continue;
     const slug = slugifySkillName(name);
     if (seen.has(slug)) continue;
     seen.add(slug);

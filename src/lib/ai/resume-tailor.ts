@@ -1,11 +1,9 @@
-import { openrouter, getResumeModel } from "@/lib/openrouter";
-import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat";
-import { withRetry } from "@/lib/ai/with-retry";
+import { runAI, AIError } from "@/lib/ai/router";
 import { checkGenerationQuota, consumeGenerationQuota } from "@/lib/ai/generation-quota";
 import { resumeGenFreeLimiter, resumeGenPaidLimiter } from "@/lib/rate-limit";
 import { buildTailorResumeMessages, TAILOR_RESUME_CONFIG } from "@/lib/ai-prompts";
 import { ResumeDocumentSchema } from "@/lib/validations/resume.schema";
-import { computeResumeMatch } from "@/lib/resume-match";
+import { computeResumeMatch, resumeMentions } from "@/lib/resume-match";
 import { mergeJdSkills } from "@/lib/ai/skill-merge";
 import { prisma } from "@/lib/prisma";
 import { PlanTier } from "@prisma/client";
@@ -13,9 +11,11 @@ import type { ResumeDocument, ResumeMatchMeta } from "@/lib/validations/resume.s
 
 export interface TailorResumeInput {
   userId: string;
+  runId: string;
   applicationId: string;
   masterResumeJson: ResumeDocument;
   jdText: string;
+  confirmedSkills?: string[];
   jobSkills?: string[];
   jobTitle?: string;
 }
@@ -51,13 +51,12 @@ function parseAiResponse(raw: string): AiTailorResponse | null {
         console.warn("[resume-tailor] AI returned flat resume — applying fallback");
         return { resume: parsed as ResumeDocument };
       }
-      console.error("[resume-tailor] AI response missing resume field:", Object.keys(parsed).join(", "));
+
       return null;
     }
 
     return { resume: parsed.resume };
-  } catch (err) {
-    console.error("[resume-tailor] JSON parse failed:", err, "\nRaw:", raw);
+  } catch {
     return null;
   }
 }
@@ -74,9 +73,7 @@ function parseAiResponse(raw: string): AiTailorResponse | null {
  * 4. Validate response against Phase 0 schema
  * 5. On success: consume quota, save as new ResumeVersion, return result
  */
-export async function tailorResume(
-  input: TailorResumeInput,
-): Promise<TailorResumeResult> {
+export async function tailorResume(input: TailorResumeInput): Promise<TailorResumeResult> {
   const { userId, applicationId, masterResumeJson, jdText, jobSkills, jobTitle } = input;
 
   // 1. Quota check — before any AI call
@@ -106,127 +103,108 @@ export async function tailorResume(
   }
 
   // 4. Call AI with retry
+  const confirmed = input.confirmedSkills ?? [];
+  const source = mergeJdSkills(masterResumeJson, confirmed);
+  const supported = resumeMentions(source);
   const { system, user: userMessage } = buildTailorResumeMessages({
-    resumeJson: JSON.stringify(masterResumeJson),
+    resumeJson: JSON.stringify(source),
     jdText,
     jobSkills,
     jobTitle,
   });
 
-  const callTailor = (maxTokens: number) =>
-    withRetry(async (signal) => {
-      const startedAt = Date.now();
-      const completion = await openrouter.chat.completions.create({
-        model: getResumeModel(),
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: userMessage },
-        ],
-        temperature: TAILOR_RESUME_CONFIG.temperature,
-        max_tokens: maxTokens,
-        // DeepSeek defaults reasoning to HIGH — cap it: thinking time dominated latency
-        reasoning: { effort: "low" },
-      } as ChatCompletionCreateParamsNonStreaming, { signal });
-      const usage = completion.usage;
-      console.log("[resume-tailor] call", {
-        durationMs: Date.now() - startedAt,
-        inputChars: system.length + userMessage.length,
-        outputChars: completion.choices?.[0]?.message?.content?.length ?? 0,
-        finishReason: completion.choices?.[0]?.finish_reason ?? null,
-        reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? 0,
-      });
-      return {
-        content: completion.choices?.[0]?.message?.content ?? "",
-        finishReason: completion.choices?.[0]?.finish_reason ?? null,
-      };
-            }, { timeoutMs: 45_000, maxRetries: 0 });
-
-  let aiResult = await callTailor(TAILOR_RESUME_CONFIG.max_tokens);
-
-  if (!aiResult) {
-    return { status: "ai_error", reason: "timeout" };
-  }
-
-  if (aiResult.finishReason === "length") {
-    console.warn("[resume-tailor] Truncated output — finish_reason=length", {
-      userId,
-      jdLength: jdText.length,
-    });
-    // ponytail: one retry at a doubled budget covers huge resumes; no loop needed
-    const retried = await callTailor(16384);
-    if (retried) {
-      aiResult = retried;
-    }
-  }
-
-  // 5. Parse AI response
-  const parsed = parseAiResponse(aiResult.content);
-  if (!parsed) {
-    return { status: "ai_error", reason: "malformed_response" };
-  }
-
-  // 5b. Deterministically merge JD-parsed skills into the tailored resume so
-  // matchScore reflects every keyword the JD asks for, in every case.
-  const mergedResume = mergeJdSkills(parsed.resume, jobSkills ?? []);
-
-  // 6. Validate against Phase 0 schema
-  // Stitch the identity fields back in since the model shouldn't need to re-send them
-  const matchMeta = computeResumeMatch(
+  const { result, personal } = await runAI(
+    "generation",
     {
-      summary: mergedResume.summary ?? "",
-      experience: mergedResume.experience.map((exp) => ({
-        bullets: exp.bullets.map((b) => b.text),
-      })),
-      skills: mergedResume.skills ?? { categories: [] },
+      system,
+      user: userMessage,
+      temperature: TAILOR_RESUME_CONFIG.temperature,
+      max_tokens: TAILOR_RESUME_CONFIG.max_tokens,
+      fallback: { max_tokens: 16384 },
     },
-    (jobSkills ?? []).map((name) => ({ name })),
-    (masterResumeJson.skills?.categories ?? []).flatMap((c) => c.items ?? []),
+    (raw) => {
+      const parsed = parseAiResponse(raw);
+      if (!parsed?.resume.skills?.categories)
+        throw new AIError("Incomplete resume returned. Retry generation or switch AI models.", 422);
+      const draft = parsed.resume;
+      const skills = {
+        categories: draft.skills.categories
+          .map((c) => ({ ...c, items: c.items.filter(supported) }))
+          .filter((c) => c.items.length),
+      };
+      const mergedResume = mergeJdSkills(
+        mergeJdSkills({ ...draft, skills }, confirmed),
+        (jobSkills ?? []).filter(supported),
+      );
+      const matchMeta = computeResumeMatch(
+        mergedResume,
+        (jobSkills ?? []).map((name) => ({ name })),
+        (masterResumeJson.skills?.categories ?? []).flatMap((c) => c.items ?? []),
+      );
+
+      const tailored: ResumeDocument = {
+        ...mergedResume,
+        profileId: masterResumeJson.profileId,
+        resumeVersionId: null,
+        applicationId,
+        sourceType: "ai-generated",
+        generatedAt: new Date().toISOString(),
+        matchMeta,
+        missingSkills: matchMeta.missingKeywords,
+        personalInfo: masterResumeJson.personalInfo,
+      };
+
+      const validation = ResumeDocumentSchema.safeParse(tailored);
+      if (!validation.success) {
+        console.warn(
+          "[tailor] Invalid fields",
+          validation.error.issues.map((i) => i.path.join(".")),
+        );
+        throw new AIError("Incomplete resume returned. Retry generation or switch AI models.", 422);
+      }
+      return { validation, matchMeta };
+    },
+    userId,
+    quota.exhausted,
   );
+  const { validation, matchMeta } = result;
+  const resumeVersion = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.application.updateMany({
+      where: {
+        id: applicationId,
+        seekerId: userId,
+        automationRunId: input.runId,
+        automationStatus: "GENERATING",
+      },
+      data: { automationStatus: "READY", failureReason: null },
+    });
+    if (!claimed.count) throw new AIError("Generation already completed.", 409);
+    await consumeGenerationQuota(tx, quota, personal);
+    // 7. Save as new ResumeVersion — never writes to MasterResume
+    const existingVersions = await tx.resumeVersion.count({
+      where: { applicationId },
+    });
 
-  const tailored: ResumeDocument = {
-    ...mergedResume,
-    profileId: masterResumeJson.profileId,
-    resumeVersionId: null,
-    applicationId,
-    sourceType: "ai-generated",
-    generatedAt: new Date().toISOString(),
-    matchMeta,
-    missingSkills: matchMeta.missingKeywords,
-    personalInfo: masterResumeJson.personalInfo,
-  };
+    const resumeVersion = await tx.resumeVersion.create({
+      data: {
+        applicationId,
+        version: existingVersions + 1,
+        resumeJson: validation.data,
+        sourceType: "ai-generated",
+      },
+    });
 
-  const validation = ResumeDocumentSchema.safeParse(tailored);
-  if (!validation.success) {
-    console.error("[resume-tailor] Schema validation failed:", validation.error.format());
-    return { status: "ai_error", reason: "malformed_response" };
-  }
+    // 8. Update application: bump generationCount, set activeVersionId
+    await tx.application.update({
+      where: { id: applicationId },
+      data: {
+        generationCount: { increment: 1 },
+        activeVersionId: resumeVersion.id,
+      },
+    });
 
-  // 7. Save as new ResumeVersion — never writes to MasterResume
-  const existingVersions = await prisma.resumeVersion.count({
-    where: { applicationId },
+    return resumeVersion;
   });
-
-  const resumeVersion = await prisma.resumeVersion.create({
-    data: {
-      applicationId,
-      version: existingVersions + 1,
-      resumeJson: validation.data,
-      sourceType: "ai-generated",
-    },
-  });
-
-  // 8. Update application: bump generationCount, set activeVersionId
-  await prisma.application.update({
-    where: { id: applicationId },
-    data: {
-      generationCount: { increment: 1 },
-      activeVersionId: resumeVersion.id,
-    },
-  });
-
-  // 9. Consume quota — only on schema-valid success
-  await consumeGenerationQuota(userId);
-
   return {
     status: "success",
     resumeVersion: {

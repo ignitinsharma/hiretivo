@@ -1,10 +1,11 @@
 "use client";
 
+import {enabled} from "@/lib/ai/providers";
 import React from "react";
-import { User, Globe, Wrench, FileText, CreditCard, ShieldCheck } from "lucide-react";
+import { User, Globe, Wrench, FileText, CreditCard, KeyRound, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type SettingsTab = "personal" | "social" | "skills" | "resume" | "billing" | "password";
+export type SettingsTab = "personal" | "social" | "skills" | "resume" | "billing" | "password" | "ai";
 
 interface NavItem {
   key: SettingsTab;
@@ -18,6 +19,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: "skills", label: "Skills", icon: Wrench },
   { key: "resume", label: "Resume", icon: FileText },
   { key: "billing", label: "Plan & Billing", icon: CreditCard },
+  ...(enabled ? [{key:"ai" as const,label:"AI Providers",icon:KeyRound}] : []),
   { key: "password", label: "Password", icon: ShieldCheck },
 ];
 

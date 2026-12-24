@@ -1,3 +1,4 @@
+import { writeRateLimiter } from "@/lib/rate-limit";
 import type { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
@@ -19,6 +20,9 @@ export async function POST(
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!(await writeRateLimiter.limit(`versions:${session.user.id}`)).success) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
   const { id } = await params;
