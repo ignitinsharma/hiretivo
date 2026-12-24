@@ -1,5 +1,6 @@
 "use client";
 
+import { showGenerationError } from "@/components/shared/ResumeReadiness";
 import React, { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { useQueryClient, useMutation } from "@tanstack/react-query";
@@ -45,7 +46,10 @@ export function BrowseJobGrid() {
   const saveMutation = useSaveJob();
   const unsaveMutation = useUnsaveJob();
   const savedCount = (savedJobsData?.pages.flatMap((p) => p.data) ?? []).length;
-  const savedJobIds = new Set((savedJobsData?.pages.flatMap((p) => p.data.map((s) => s.job.id)) ?? []));
+  const savedJobIds = React.useMemo(
+    () => new Set(savedJobsData?.pages.flatMap((p) => p.data.map((s) => s.job.id)) ?? []),
+    [savedJobsData],
+  );
 
   const currentAppId = drawerJobId ? jobAppIdMap[drawerJobId] ?? null : null;
   const { data: appStatus } = useApplicationStatus(currentAppId);
@@ -128,7 +132,7 @@ export function BrowseJobGrid() {
       if (text.toLowerCase().includes("limit") || text.toLowerCase().includes("upgrade")) {
         openPaidFeatureModal({ feature: "resume_generation", title: "Upgrade plan", description: text });
       } else {
-        toast.error(text);
+        showGenerationError(text);
       }
       removeGeneratingJobId(jobId);
     }
@@ -318,7 +322,7 @@ export function BrowseJobGrid() {
         isSaved={drawerJobId ? savedJobIds.has(drawerJobId) : false}
         generationStatus={drawerGenerationStatus}
         failureReason={drawerFailureReason}
-        applyLockedLabel={quotaBlocked ? "Upgrade plan" : undefined}
+        applyLockedLabel={quotaBlocked ? (quota?.personalOnly ? "Reconnect AI provider" : "Upgrade plan") : undefined}
       />
     </div>
   );

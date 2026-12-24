@@ -1,3 +1,6 @@
+import { policy } from "./credentials";
+import { AIError } from "./router";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { PlanTier } from "@prisma/client";
 import { addMonths, format } from "date-fns";
@@ -82,15 +85,36 @@ export async function checkGenerationQuota(userId: string, type: QuotaType = Quo
 
   const used = record?.count ?? 0;
 
-  return { allowed: used < limit, used, limit, resetsAt, plan };
+  const { active, personalOnly } = await policy(userId);
+  const exhausted = used >= limit;
+  return {
+    allowed: !!active || (!personalOnly && !exhausted),
+    personalEligible: !!active,
+    personalOnly,
+    exhausted,
+    used,
+    limit,
+    resetsAt,
+    plan,
+    periodKey,
+    userId,
+    type,
+  };
 }
 
-export async function consumeGenerationQuota(userId: string, type: QuotaType = QuotaType.RESUME) {
-  const { periodKey } = await getUserPlanAndPeriod(userId);
-
-  await prisma.generationQuota.upsert({
-    where: { userId_month_type: { userId, month: periodKey, type } },
+/* Commit the increment with the output or roll back both if another request took the last credit. */
+export async function consumeGenerationQuota(
+  tx: Prisma.TransactionClient,
+  quota: Awaited<ReturnType<typeof checkGenerationQuota>>,
+  personal: boolean,
+) {
+  if (personal) return;
+  const { userId, periodKey: month, type, limit } = quota;
+  const record = await tx.generationQuota.upsert({
+    where: { userId_month_type: { userId, month, type } },
     update: { count: { increment: 1 } },
-    create: { userId, month: periodKey, type, count: 1 },
+    create: { userId, month, type, count: 1 },
   });
+  if (record.count > limit)
+    throw new AIError("Generation limit reached. Retry with a connected provider.", 409);
 }

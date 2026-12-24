@@ -1,3 +1,5 @@
+import { generationRunLimiter } from "@/lib/rate-limit";
+import { AIError } from "@/lib/ai/router";
 import { AutomationStatus } from "@/constants/enums";
 import { prisma } from "@/lib/prisma";
 import { tailorResume } from "@/lib/ai/resume-tailor";
@@ -6,9 +8,7 @@ import type { ResumeDocument } from "@/lib/validations/resume.schema";
 import type { GenerationJobMessage } from "@/lib/generation/qstash";
 
 /* Runs a queued resume generation and records a terminal application status. */
-export async function runApplicationGeneration(
-  message: GenerationJobMessage,
-): Promise<void> {
+export async function runApplicationGeneration(message: GenerationJobMessage): Promise<void> {
   const application = await prisma.application.findFirst({
     where: { id: message.applicationId, seekerId: message.userId },
     select: {
@@ -40,7 +40,7 @@ export async function runApplicationGeneration(
     where: { userId: message.userId },
   });
   if (!masterResume) {
-    await markGenerationFailed(message, "No master resume found — upload one first");
+    await markGenerationFailed(message, "Resume changed. Retry generation with the latest upload.");
     return;
   }
 
@@ -66,49 +66,42 @@ export async function runApplicationGeneration(
     },
   };
 
+  // Concurrent deliveries share one provider request. The database also guards the final commit.
+  if (!(await generationRunLimiter.limit(message.runId)).success) return;
   const result = await tailorResume({
+    runId: message.runId,
     userId: message.userId,
     applicationId: message.applicationId,
     masterResumeJson: enrichedResume,
     jdText,
+    confirmedSkills:message.confirmedSkills,
     jobSkills: application.job.skills.map((js) => js.skill.name),
     jobTitle: application.job.title,
+  }).catch(async (error) => {
+    if (!(error instanceof AIError)) throw error;
+    await markGenerationFailed(message, error.message);
+    return null;
   });
+  if (!result || result.status === "success") return;
 
-  if (result.status === "success") {
-    await prisma.application.updateMany({
-      where: {
-        id: message.applicationId,
-        seekerId: message.userId,
-        automationRunId: message.runId,
-      },
-      data: {
-        automationStatus: AutomationStatus.READY,
-        failureReason: null,
-      },
-    });
-    return;
-  }
-
-  const reason = result.status === "quota_exceeded"
-    ? "Generation limit reached"
-    : result.status === "rate_limited"
-      ? "Generation rate limit reached — please retry shortly"
-      : result.status === "ai_error" && result.reason === "unreadable_jd"
-        ? "Job description unreadable — edit and paste manually"
-        : "AI generation failed — please retry";
+  const reason =
+    result.status === "quota_exceeded"
+      ? "Generation limit reached"
+      : result.status === "rate_limited"
+        ? "Generation rate limit reached — please retry shortly"
+        : result.status === "ai_error" && result.reason === "unreadable_jd"
+          ? "Job description unreadable — edit and paste manually"
+          : "AI generation failed — please retry";
   await markGenerationFailed(message, reason);
 }
 
-async function markGenerationFailed(
-  message: GenerationJobMessage,
-  failureReason: string,
-): Promise<void> {
+async function markGenerationFailed(message: GenerationJobMessage, failureReason: string): Promise<void> {
   await prisma.application.updateMany({
     where: {
       id: message.applicationId,
       seekerId: message.userId,
       automationRunId: message.runId,
+      automationStatus: AutomationStatus.GENERATING,
     },
     data: { automationStatus: AutomationStatus.FAILED, failureReason },
   });

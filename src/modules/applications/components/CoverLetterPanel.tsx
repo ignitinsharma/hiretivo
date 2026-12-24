@@ -1,5 +1,6 @@
 "use client";
 
+import {enabled as providersEnabled} from "@/lib/ai/providers";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Copy, Loader2 } from "lucide-react";
@@ -138,6 +139,7 @@ export function CoverLetterPanel({ applicationId }: CoverLetterPanelProps) {
     return (
       <div>
         {quotaNotice}
+      {providersEnabled && exhausted && <Link className="text-brand-primary underline" href="/settings?tab=ai">Connect AI Provider</Link>}
         <div className="rounded-xl border border-brand-border bg-white p-6">
           <div className="prose prose-sm max-w-none">
             <div className="whitespace-pre-line text-sm text-brand-foreground leading-relaxed">
@@ -174,15 +176,15 @@ export function CoverLetterPanel({ applicationId }: CoverLetterPanelProps) {
   return (
     <div>
       {quotaNotice}
+      {providersEnabled && exhausted && <Link className="text-brand-primary underline" href="/settings?tab=ai">Connect AI Provider</Link>}
       {exhausted ? (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <p className="text-sm text-brand-foreground-muted mb-4">
-            You&apos;ve used all {coverLetterQuota?.limit} cover letter
-            generations this month.
+            {quota?.personalOnly ? "Reconnect your personal AI provider to continue." : `You’ve used all ${coverLetterQuota?.limit} cover letter generations this month.`}
           </p>
-          <Button variant="primary" size="sm" asChild>
+          {!quota?.personalOnly && <Button variant="primary" size="sm" asChild>
             <Link href="/pricing">Upgrade for more</Link>
-          </Button>
+          </Button>}
         </div>
       ) : (
         <div className="flex flex-col items-center justify-center py-16 text-center">

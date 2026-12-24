@@ -1,5 +1,7 @@
 'use client';
 
+import {enabled} from "@/lib/ai/providers";
+import {AIProviderSection} from "@/modules/seeker/settings/components/AIProviderSection";
 import React, { useState } from 'react';
 import { signOut } from 'next-auth/react';
 import { LogOut } from 'lucide-react';
@@ -25,6 +27,7 @@ function SettingsContent({ activeTab }: { activeTab: SettingsTab }) {
   const settings = data?.data;
 
   switch (activeTab) {
+    case "ai":return enabled?<AIProviderSection/>:null;
     case 'personal':
       return <PersonalInfoSection />;
     case 'social':
@@ -32,7 +35,7 @@ function SettingsContent({ activeTab }: { activeTab: SettingsTab }) {
     case 'skills':
       return <SkillsSection settings={settings} isLoading={isLoading} />;
     case 'resume':
-      return <ResumeSection resumeKey={settings?.resumeKey} />;
+      return <ResumeSection />;
     case 'billing':
       return <PlanBillingSection />;
     case 'password':
@@ -66,6 +69,7 @@ function SettingsContent({ activeTab }: { activeTab: SettingsTab }) {
  */
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsTab>('personal');
+  React.useEffect(()=>{const tab=new URLSearchParams(window.location.search).get('tab');if(tab==='resume'||(enabled&&tab==='ai'))setActiveTab(tab)},[]);
 
   return (
     <>

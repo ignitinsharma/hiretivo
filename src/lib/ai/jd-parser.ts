@@ -1,5 +1,5 @@
-import { openrouter, getJDParseModel } from "@/lib/openrouter";
-import { withRetry } from "@/lib/ai/with-retry";
+import { runAI } from "./router";
+import { JobPreviewSchema as jobSchema } from "@/lib/validations/apply-from-link.schema";
 import { stripHtml } from "@/lib/utils";
 
 export interface ParsedJob {
@@ -28,9 +28,14 @@ const STRIP_TAGS = ["script", "style", "noscript", "nav", "footer", "header"];
 const MIN_MEANINGFUL_CHARS = 300;
 
 const ENTITY_MAP: Record<string, string> = {
-  "&lt;": "<", "&gt;": ">", "&amp;": "&",
-  "&quot;": '"', "&#39;": "'", "&#x27;": "'",
-  "&#x2F;": "/", "&nbsp;": " ",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&amp;": "&",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&#x27;": "'",
+  "&#x2F;": "/",
+  "&nbsp;": " ",
 };
 
 /*
@@ -92,7 +97,7 @@ async function fetchPageText(url: string): Promise<FetchedPage | null> {
     const text = extractTextFromHtml(html);
     // SPA shells (Ashby, Workday, …) leave near-empty visible text, but many
     // still embed the full JD as schema.org JobPosting JSON-LD — use it.
-    const jsonLd = text.length < MIN_MEANINGFUL_CHARS ? extractJobPostingJsonLd(html) : null;
+    const jsonLd = extractJobPostingJsonLd(html);
     if (text.length < MIN_MEANINGFUL_CHARS && !jsonLd) {
       return logAndNull(`js-app-shell or too short (extracted ${text.length} chars)`, url);
     }
@@ -129,62 +134,26 @@ Only return valid JSON. No markdown formatting. No text before or after the JSON
  * ── AI call ──────────────────────────────────────────────
  */
 
-async function callExtractionLlm(text: string, context: string): Promise<ParsedJob | null> {
-  const result = await withRetry(async (signal) => {
-      const completion = await openrouter.chat.completions.create({
-      model: getJDParseModel(),
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: `TEXT:\n${text}` },
-      ],
+/* Distinguish non-job input from model failures. */
+async function callExtractionLlm(text: string, userId?: string): Promise<ParsedJob | null> {
+  if (text.trim().length < 50) return null;
+  const { result } = await runAI(
+    "jd",
+    {
+      system:
+        SYSTEM_PROMPT +
+        ' If this is not a job description or lacks a title or company, return {"invalid":true}. Never invent details.',
+      user: "TEXT:\n" + text,
       temperature: 0.1,
       max_tokens: 16000,
-    }, { signal });
-
-    return {
-      content: completion.choices?.[0]?.message?.content ?? "",
-      finishReason: completion.choices?.[0]?.finish_reason ?? null,
-    };
-  }, { timeoutMs: 20_000, maxRetries: 1 });
-
-  if (!result) {
-    console.error("[jd-parser] AI call failed after retries");
-    return null;
-  }
-
-  if (result.finishReason === "length") {
-    console.warn("[jd-parser] Truncated output — finish_reason=length", {
-      context,
-      textLength: text.length,
-    });
-  }
-
-  return parseModelResponse(result.content, context);
-}
-
-function parseModelResponse(raw: string, context?: string): ParsedJob | null {
-  try {
-    const cleaned = extractJson(raw);
-    const parsed = JSON.parse(cleaned);
-    if (
-      typeof parsed.title === "string" &&
-      typeof parsed.company === "string" &&
-      typeof parsed.description === "string" &&
-      Array.isArray(parsed.skills)
-    ) {
-      return {
-        title: parsed.title,
-        company: parsed.company,
-        description: parsed.description,
-        skills: parsed.skills,
-      };
-    }
-    console.error("[jd-parser] Response missing required fields:", Object.keys(parsed).join(", "), `(${context ?? "unknown"})`);
-    return null;
-  } catch (err) {
-    console.error("[jd-parser] JSON parse failed:", err, `(${context ?? "unknown"})`, "\nRaw:", raw);
-    return null;
-  }
+    },
+    (raw) => {
+      const value = JSON.parse(extractJson(raw));
+      return value?.invalid === true ? null : jobSchema.parse(value);
+    },
+    userId,
+  );
+  return result;
 }
 
 /*
@@ -240,15 +209,14 @@ async function parseAshbyJobFromUrl(url: string): Promise<ParsedJob | null> {
   try {
     const res = await fetch(
       `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(boardToken)}?includeCompensation=true`,
-      { headers: { "User-Agent": "Hiretivo/1.0" } },
+      { headers: { "User-Agent": "Hiretivo/1.0" }, signal: AbortSignal.timeout(5000) },
     );
     if (!res.ok) return logAndNull(`ashby HTTP ${res.status}`, url);
     const data: { jobs?: AshbyPosting[]; nodes?: AshbyPosting[] } = await res.json();
     const job = (data.jobs || data.nodes || []).find((j) => j.id === jobId);
     if (!job) return logAndNull(`ashby job not listed (${jobId})`, url);
 
-    const description =
-      (job.descriptionPlain || "").trim() || stripHtml(job.descriptionHtml || "");
+    const description = (job.descriptionPlain || "").trim() || stripHtml(job.descriptionHtml || "");
     if (description.length < MIN_MEANINGFUL_CHARS) {
       return logAndNull(`ashby description too short (${description.length} chars)`, url);
     }
@@ -283,7 +251,9 @@ function flattenLdNodes(data: unknown): unknown[] {
 
 function cleanJsonLdText(s: string): string {
   return cleanWhitespace(
-    decodeEntities(s).replace(/<[^>]*>/g, " ").replace(/[\t\r\n]+/g, "\n"),
+    decodeEntities(s)
+      .replace(/<[^>]*>/g, " ")
+      .replace(/[\t\r\n]+/g, "\n"),
   ).slice(0, MAX_PAGE_CHARS);
 }
 
@@ -305,9 +275,7 @@ export function extractJobPostingJsonLd(html: string): JobPostingJsonLd | null {
       const type = obj["@type"];
       const types = Array.isArray(type) ? type : [type];
       if (!types.includes("JobPosting")) continue;
-      const description = cleanJsonLdText(
-        typeof obj.description === "string" ? obj.description : "",
-      );
+      const description = cleanJsonLdText(typeof obj.description === "string" ? obj.description : "");
       if (description.length < MIN_MEANINGFUL_CHARS) continue;
       const hiring = obj.hiringOrganization as Record<string, unknown> | undefined;
       return {
@@ -329,11 +297,7 @@ export function extractJobPostingJsonLd(html: string): JobPostingJsonLd | null {
  * are server-rendered and fetchable by parseJobFromUrl. URLs outside this list
  * are rejected and the user is redirected to paste the description instead.
  */
-const SUPPORTED_ATS_DOMAINS = [
-  "jobs.ashbyhq.com",
-  "boards.greenhouse.io",
-  "jobs.lever.co",
-];
+const SUPPORTED_ATS_DOMAINS = ["jobs.ashbyhq.com", "boards.greenhouse.io", "jobs.lever.co"];
 
 const GREENHOUSE_CUSTOM_BOARDS: Record<string, string> = {
   "corporate.trustpilot.com": "trustpilot",
@@ -378,7 +342,7 @@ async function parseGreenhouseJobFromUrl(url: string): Promise<ParsedJob | null>
   try {
     const response = await fetch(
       `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(reference.boardToken)}/jobs/${reference.jobId}`,
-      { headers: { "User-Agent": "Hiretivo/1.0" } },
+      { headers: { "User-Agent": "Hiretivo/1.0" }, signal: AbortSignal.timeout(5000) },
     );
     if (!response.ok) return logAndNull(`greenhouse HTTP ${response.status}`, url);
 
@@ -412,22 +376,22 @@ export function isSupportedAtsDomain(url: string): boolean {
   }
 }
 
-export async function parseJobFromUrl(url: string): Promise<ParsedJob | null> {
+export async function parseJobFromUrl(url: string, userId?: string): Promise<ParsedJob | null> {
   if (!isSupportedAtsDomain(url)) {
     console.warn(`[jd-parser] URL not in the auto-fetch allowlist — ${url}`);
     return null;
   }
   if (isAshbyUrl(url)) {
     const ashbyJob = await parseAshbyJobFromUrl(url);
-    if (ashbyJob) return ashbyJob;
+    if (ashbyJob && jobSchema.safeParse(ashbyJob).success) return ashbyJob;
     // API miss (closed posting / custom-domain board): fall through to the
     // generic fetch — live pages still SSR JobPosting JSON-LD.
   }
   const greenhouseJob = await parseGreenhouseJobFromUrl(url);
-  if (greenhouseJob) return greenhouseJob;
+  if (greenhouseJob && jobSchema.safeParse(greenhouseJob).success) return greenhouseJob;
   const page = await fetchPageText(url);
   if (!page) return null;
-  if (page.jsonLd) {
+  if (page.jsonLd && jobSchema.safeParse({ ...page.jsonLd, skills: [] }).success) {
     return {
       title: page.jsonLd.title,
       company: page.jsonLd.company,
@@ -435,11 +399,9 @@ export async function parseJobFromUrl(url: string): Promise<ParsedJob | null> {
       skills: [],
     };
   }
-  return callExtractionLlm(page.text, "url");
+  return callExtractionLlm(page.text, userId);
 }
 
-export async function parseJobFromText(
-  text: string,
-): Promise<ParsedJob | null> {
-  return callExtractionLlm(text, "text");
+export async function parseJobFromText(text: string, userId?: string): Promise<ParsedJob | null> {
+  return callExtractionLlm(text, userId);
 }

@@ -1,72 +1,33 @@
-import OpenAI from 'openai';
+export const oss = "openai/gpt-oss-20b";
+export const lite = "google/gemini-3.1-flash-lite";
+export const llama = "meta-llama/llama-3.1-8b-instruct";
+export const flash = "google/gemini-3.5-flash";
 
-const provider = process.env.AI_PROVIDER ?? 'openrouter';
-
-/*
- * Both OpenRouter and Gemini support the OpenAI-compatible API — same SDK, different baseURL + key.
- * Switch provider by changing AI_PROVIDER + AI_MODEL + the corresponding API key env var.
- * OpenRouter pricing: ~10% markup over base model price (convenience, model variety)
- * Gemini direct pricing: Google's price, no markup (generativelanguage.googleapis.com/v1beta/openai/)
- */
-export const openrouter = provider === 'gemini'
-  ? new OpenAI({
-      apiKey: process.env.GEMINI_API_KEY ?? '',
-      baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-    })
-  : new OpenAI({
-      apiKey: process.env.OPENROUTER_API_KEY ?? '',
-      baseURL: 'https://openrouter.ai/api/v1',
-      defaultHeaders: {
-        'HTTP-Referer': 'https://hiretivo.com',
-        'X-Title': 'Hiretivo',
-      },
-    });
-
-/*
- * AI_MODEL config per task type.
- * GPT 5.6 Luna = primary model for generation (tailoring, cover letters, JD extraction)
- * and low-stakes tasks (skill extraction, resume text parse). Fast + cheap + clean JSON.
- * Override with env vars for dev/testing.
- */
-const MODEL_DEFAULTS = {
-  primary: 'openai/gpt-5.6-luna',
-  lite: 'openai/gpt-5.6-luna',
-} as const;
-
-export function getAIModel(): string {
-  return process.env.AI_MODEL ?? MODEL_DEFAULTS.primary;
+/* Ignore stale deployment overrides for the retired model. */
+function configured(value: string | undefined, fallback: string) {
+  return value?.trim() && !/gemini-2\.5-flash/i.test(value) ? value.trim() : fallback;
 }
 
-export function getLiteAIModel(): string {
-  return process.env.AI_LITE_MODEL ?? MODEL_DEFAULTS.lite;
-}
-
-/*
- * RESUME_MODEL — model for resume generation tasks (tailoring, cover letters, rewrites).
- * Defaults to GPT 5.6 Luna (fast, cheap, clean JSON — fits the 60s Vercel ceiling).
- * Override via RESUME_MODEL env var. This is the only knob for tailoring.
- */
-export function getResumeModel(): string {
-  const model = process.env.RESUME_MODEL?.trim();
-  return model || 'openai/gpt-5.6-luna';
-}
-
-/*
- * RESUME_PARSE_MODEL — model for PDF resume parsing (extracting structured JSON).
- * Defaults to Gemini 2.5 Flash (native file input, no reasoning overhead).
- * Override via RESUME_PARSE_MODEL env var.
- */
-export function getResumeParseModel(): string {
-  const model = process.env.RESUME_PARSE_MODEL?.trim();
-  return model || 'google/gemini-2.5-flash';
-}
-
-/*
- * JD_PARSE_MODEL — model for job description extraction from URLs and pasted text.
- * Defaults to Gemini 2.5 Flash (fast, reliable extraction).
- * Override via JD_PARSE_MODEL env var.
- */
-export function getJDParseModel(): string {
-  const model = process.env.JD_PARSE_MODEL?.trim();
-  return model || 'google/gemini-2.5-flash';
+/* Resolve platform models per operation, including direct Google deployments. */
+export function models() {
+  const google = process.env.AI_PROVIDER === "gemini";
+  const pair = (primary: string, fallback: string) =>
+    google
+      ? [
+          primary.includes("/") && !primary.startsWith("google/") ? lite : primary,
+          fallback.includes("/") && !fallback.startsWith("google/") ? flash : fallback,
+        ].map((m) => m.replace(/^google\//, ""))
+      : [primary, fallback];
+  return {
+    jd: pair(configured(process.env.JD_PARSE_MODEL, llama), configured(process.env.JD_FALLBACK_MODEL, oss)),
+    text: pair(configured(process.env.AI_LITE_MODEL, oss), configured(process.env.TEXT_FALLBACK_MODEL, lite)),
+    pdf: pair(
+      configured(process.env.RESUME_PARSE_MODEL, lite),
+      configured(process.env.PDF_FALLBACK_MODEL, flash),
+    ),
+    generation: pair(
+      configured(process.env.RESUME_MODEL, "openai/gpt-5.6-luna"),
+      configured(process.env.GENERATION_FALLBACK_MODEL, oss),
+    ),
+  };
 }

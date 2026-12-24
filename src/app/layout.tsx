@@ -2,7 +2,7 @@
 import { EmailVerificationModal } from "@/components/shared/EmailVerificationModal";
 import { GoogleAnalytics } from "@/components/shared/GoogleAnalytics";
 import { Toaster } from "@/components/ui/sonner";
-import { FEATURES } from "@/lib/config";
+import { APP_URL, FEATURES } from "@/lib/config";
 import { ReactQueryProvider } from "@/providers/query-provider";
 import { AuthSessionProvider } from "@/providers/session-provider";
 import type { Metadata } from "next";
@@ -10,6 +10,7 @@ import { Suspense } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(APP_URL),
   title: "Hire Verified Indian Engineers for Your Startup | Hiretivo",
   description:
     "Curated marketplace of pre-verified Indian engineers for startups worldwide. Browse talent, see real skills, hire faster.",

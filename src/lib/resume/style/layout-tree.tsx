@@ -4,6 +4,7 @@
 // Keyword highlight + AI-rewrite diff are rendered as styled `<Text>` fragments.
 
 import React from "react";
+import { skillPattern } from "@/lib/resume-match";
 import {
   Document,
   Page,
@@ -45,10 +46,6 @@ const DATE_FORMAT_MAP: Record<string, string> = {
   year_only:   "yyyy",
 };
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 // ---------------------------------------------------------------
 // Highlight / diff fragment helpers
 // ---------------------------------------------------------------
@@ -60,17 +57,9 @@ function highlightFragments(
   s: ResumePdfStyles,
 ): React.ReactNode[] {
   if (!skills.length) return [text];
-  const sorted = [...skills].sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(
-    `(${sorted.map((s_) => escapeRegex(s_)).join("|")})`,
-    "gi",
-  );
-  const parts = text.split(pattern);
+  const parts = text.split(skillPattern(skills));
   return parts.map((part, i) => {
-    const match = skills.find(
-      (s_) => s_.toLowerCase() === part.toLowerCase(),
-    );
-    if (match) {
+    if (i % 2 === 1) {
       return (
         <Text key={i} style={s.highlight}>
           {part}

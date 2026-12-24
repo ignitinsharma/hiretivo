@@ -1,3 +1,4 @@
+import {resumeInfo} from "@/lib/resume-file";
 import { prisma } from "@/lib/prisma";
 import { parseLegacyLocation } from "@/modules/india-location/helpers";
 import type { SeekerSettingsData } from "@/services/seeker.service";
@@ -56,7 +57,7 @@ export async function fetchSeekerSettingsForPrefetch(
       location: profileFields.location ?? null,
       city,
       state: derivedState,
-      resumeKey: profileFields.resumeKey ?? null,
+      resumeKey: profileFields.resumeKey ? resumeInfo(profileFields.resumeKey).name : null,
       websiteUrl: profileFields.websiteUrl ?? null,
       linkedinUrl: profileFields.linkedinUrl ?? null,
       githubUrl: profileFields.githubUrl ?? null,

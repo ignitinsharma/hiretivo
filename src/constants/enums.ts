@@ -345,3 +345,9 @@ export const EXPERIENCE_LEVEL_VALUES = [
   ExperienceLevel.SENIOR,
   ExperienceLevel.LEAD,
 ] as const;
+
+export enum ResumeParseStatus {
+  PARSED = "parsed",
+  UNPARSED = "unparsed",
+  NO_RESUME = "no_resume",
+}

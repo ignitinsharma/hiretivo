@@ -1,3 +1,4 @@
+import { dataFetchRateLimiter, writeRateLimiter } from "@/lib/rate-limit";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
@@ -21,6 +22,9 @@ export async function GET(
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!(await dataFetchRateLimiter.limit(`application:${session.user.id}`)).success) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
   const { id } = await params;
@@ -100,7 +104,7 @@ export async function GET(
 
   const matchMeta: ResumeMatchMeta | null = activeVersion
     ? computeResumeMatch(
-        activeVersion.resumeJson as Parameters<typeof computeResumeMatch>[0],
+        activeVersion.resumeJson as ResumeDocument,
         jobSkills,
         masterSkillNames,
       )
@@ -173,6 +177,9 @@ export async function PATCH(
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!(await writeRateLimiter.limit(`application:${session.user.id}`)).success) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
   const { id } = await params;

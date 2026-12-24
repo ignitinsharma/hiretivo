@@ -48,6 +48,7 @@ if (dsn) {
       "ECONNRESET",
     ],
     beforeSend(event) {
+      if (event.request?.url?.includes("/api/seeker/ai-providers")) return null;
       if (process.env.NODE_ENV === "development") return null;
       if (event.request?.data) {
         event.request.data = scrub(event.request.data) as typeof event.request.data;

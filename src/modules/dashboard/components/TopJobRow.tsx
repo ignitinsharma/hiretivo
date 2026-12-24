@@ -1,5 +1,6 @@
 "use client";
 
+import { showGenerationError } from "@/components/shared/ResumeReadiness";
 import React, { useState, useCallback, useEffect } from "react";
 import { useQueryClient, useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -36,7 +37,10 @@ export function TopJobRow() {
   const { data: savedData } = useSavedJobs();
   const saveMutation = useSaveJob();
   const unsaveMutation = useUnsaveJob();
-  const savedJobIds = new Set((savedData?.pages.flatMap((p) => p.data.map((s) => s.job.id)) ?? []));
+  const savedJobIds = React.useMemo(
+    () => new Set(savedData?.pages.flatMap((p) => p.data.map((s) => s.job.id)) ?? []),
+    [savedData],
+  );
 
   const { data, isLoading, isError } = useFeed();
   const jobs = (data?.pages.flatMap((p) => p.jobs) ?? []).slice(0, 4);
@@ -97,7 +101,7 @@ export function TopJobRow() {
       const text = apiMsg ?? (error instanceof Error ? error.message : "Failed to start generation.");
       if (text.toLowerCase().includes("limit") || text.toLowerCase().includes("upgrade")) {
         openPaidFeatureModal({ feature: "resume_generation", title: "Upgrade plan", description: text });
-      } else toast.error(text);
+      } else showGenerationError(text);
       removeGeneratingJobId(jobId);
     }
   }, [generatingJobIds, quota, openPaidFeatureModal, addGeneratingJobId, removeGeneratingJobId, queryClient, removeFromRow]);
@@ -211,7 +215,7 @@ export function TopJobRow() {
         isSaved={drawerJobId ? savedJobIds.has(drawerJobId) : false}
         generationStatus={drawerGenerationStatus}
         failureReason={drawerFailureReason}
-        applyLockedLabel={quotaBlocked ? "Upgrade plan" : undefined}
+        applyLockedLabel={quotaBlocked ? (quota?.personalOnly ? "Reconnect AI provider" : "Upgrade plan") : undefined}
       />
     </div>
   );

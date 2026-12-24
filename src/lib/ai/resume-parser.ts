@@ -1,5 +1,4 @@
-import { openrouter, getResumeParseModel, getLiteAIModel } from "@/lib/openrouter";
-import { withRetry } from "@/lib/ai/with-retry";
+import { runAI, AIError } from "@/lib/ai/router";
 import { extractPdfText } from "@/lib/ai/pdf-text-extract";
 import { ResumeDocumentSchema, type ResumeDocument } from "@/lib/validations/resume.schema";
 import { mergeExtractedSkills } from "@/lib/ai/skill-merge";
@@ -28,7 +27,6 @@ export function isResumeSuspiciouslyThin(resume: ResumeDocument): string[] {
 
 export const USER_ID_PLACEHOLDER = "__profile_placeholder__";
 
-const REASONING_CAP = 128;
 const MAX_OUTPUT_TOKENS = 8192;
 
 export const SYSTEM_PROMPT = `You are a resume parser. You extract structured JSON from PDF resumes. Follow the JSON template below exactly — fill in the values, keep the structure.
@@ -125,7 +123,7 @@ function condenseInstructions(): string {
 - Do NOT omit any required fields — use [] for empty arrays, null for missing singles`;
 }
 
-const USER_PROMPT = `Parse this PDF resume into the JSON template shown above. Extract every section you can find, preserving original wording.`;
+const USER_PROMPT = `Parse this resume into the JSON template shown above. Extract every section you can find, preserving original wording.`;
 
 function braceSlice(raw: string): string {
   let s = raw.trim();
@@ -147,6 +145,22 @@ function parseAndValidate(raw: string): ParseResult {
 
     const doc = {
       ...parsed,
+      summary: parsed.summary ?? "",
+      personalInfo: parsed.personalInfo && {
+        location: null,
+        linkedin: null,
+        github: null,
+        websiteUrl: null,
+        twitter: null,
+        ...parsed.personalInfo,
+        email: parsed.personalInfo.email ?? "",
+        phone: parsed.personalInfo.phone ?? "",
+      },
+      education: parsed.education?.map((entry: ResumeDocument["education"][number]) => ({
+        ...entry,
+        startDate: entry.startDate ?? "",
+        endDate: entry.endDate ?? "",
+      })),
       profileId: USER_ID_PLACEHOLDER,
       resumeVersionId: null,
       applicationId: null,
@@ -156,168 +170,62 @@ function parseAndValidate(raw: string): ParseResult {
 
     const result = ResumeDocumentSchema.safeParse(doc);
     if (!result.success) {
-      console.error("[parseAndValidate] Schema validation failed:", result.error.format());
       return { status: "error", reason: "malformed" };
     }
     return { status: "ok", data: mergeExtractedSkills(result.data as ResumeDocument) };
-  } catch (err) {
-    console.error("[parseAndValidate] JSON parsing failed:", err, "\nRaw AI response:", raw);
+  } catch {
     return { status: "error", reason: "malformed" };
   }
 }
 
-async function callModelText(
-  text: string,
-  model: string,
-  condense: boolean,
-): Promise<ParseResult> {
-  const systemPrompt = condense ? SYSTEM_PROMPT + condenseInstructions() : SYSTEM_PROMPT;
-
-  console.log(
-    `[callModelText] model=${model} condense=${condense} text=${(text.length / 1024).toFixed(1)}KB`,
-  );
-
-  const aiResult = await withRetry(async (signal) => {
-    const completion = await openrouter.chat.completions.create({
-      model,
-      response_format: { type: "json_object" },
-      max_tokens: MAX_OUTPUT_TOKENS,
-      temperature: 0.1,
-       reasoning: { max_tokens: REASONING_CAP },
-       messages: [
-         { role: "system", content: systemPrompt },
-         { role: "user", content: `${USER_PROMPT}\n\nRESUME TEXT:\n${text}` },
-        ],
-     } as Parameters<typeof openrouter.chat.completions.create>[0], { signal });
-
-    const msg = (completion as { choices: Array<{ message?: { content?: string | null }; finish_reason?: string | null }> }).choices?.[0];
-    return {
-      content: msg?.message?.content ?? "",
-      finishReason: msg?.finish_reason ?? null,
-    };
-  }, { timeoutMs: 20_000, maxRetries: 1 });
-
-  return handleAiResult(aiResult, model);
-}
-
-async function callModelFile(
-  pdfBuffer: Buffer,
-  model: string,
-  condense: boolean,
-): Promise<ParseResult> {
-  const base64 = pdfBuffer.toString("base64");
-  const dataUrl = `data:application/pdf;base64,${base64}`;
-
-  const systemPrompt = condense ? SYSTEM_PROMPT + condenseInstructions() : SYSTEM_PROMPT;
-
-  console.log(
-    `[callModelFile] model=${model} condense=${condense} base64=${(base64.length / 1024).toFixed(0)}KB`,
-  );
-
-  const aiResult = await withRetry(async (signal) => {
-    const completion = await openrouter.chat.completions.create({
-      model,
-      response_format: { type: "json_object" },
-      max_tokens: MAX_OUTPUT_TOKENS,
-      temperature: 0.1,
-      reasoning: { max_tokens: REASONING_CAP },
-      messages: [
-        { role: "system", content: systemPrompt },
-        {
-          role: "user",
-          content: [
-            { type: "text" as const, text: USER_PROMPT },
-            {
-              type: "file" as const,
-              file: { filename: "resume.pdf", file_data: dataUrl },
-            },
-          ],
-         },
-        ],
-     } as Parameters<typeof openrouter.chat.completions.create>[0], { signal });
-
-    const msg = (completion as { choices: Array<{ message?: { content?: string | null }; finish_reason?: string | null }> }).choices?.[0];
-    return {
-      content: msg?.message?.content ?? "",
-      finishReason: msg?.finish_reason ?? null,
-    };
-  }, { timeoutMs: 20_000, maxRetries: 1 });
-
-  return handleAiResult(aiResult, model);
-}
-
-function handleAiResult(
-  aiResult: { content: string; finishReason: string | null } | null,
-  model: string,
-): ParseResult {
-  if (!aiResult) {
-    console.error(`[resume-parser] AI unreachable after retries (${model})`);
-    return { status: "error", reason: "ai_unreachable" };
-  }
-
-  const { content, finishReason } = aiResult;
-
-  if (finishReason === "length") {
-    console.warn(`[resume-parser] Truncated output — finish_reason=length (${model})`);
-    return { status: "truncated" };
-  }
-
-  if (!content) {
-    console.error(`[resume-parser] Empty response from AI (${model})`);
-    return { status: "error", reason: "empty_response" };
-  }
-
-  return parseAndValidate(content);
-}
-
-/*
- * parseResumeWithVision
- * Cascade: text-first (cheap) → file vision (strong) → condense on truncation.
- * Tier 1: extract PDF text locally and send plain text to the lite model —
- *         skips OpenRouter's slow server-side PDF pipeline (was ~50s, now ~5-15s).
- * Tier 2: file-based vision parse with the parse model — rescues scanned
- *         PDFs, two-column layouts, and thin Tier 1 results.
- * Tier 3: condense instructions on truncation (length is model-independent).
- */
+/* Prefer locally extracted text. Send files only for scans or a thin text extraction. */
 export async function parseResumeWithVision(
   pdfBuffer: Buffer,
+  userId: string,
+  mime: string | null = "application/pdf",
 ): Promise<ParseResult> {
-  const liteModel = getLiteAIModel();
-  const flashModel = getResumeParseModel();
-
-  const text = await extractPdfText(pdfBuffer);
-  const hasText = text.length >= 150;
-
-  if (hasText) {
-    // Tier 1 — cheap, fast text parse
-    console.log(`[parseResumeWithVision] Tier 1 text: ${liteModel}`);
-    const r1 = await callModelText(text, liteModel, false);
-    if (r1.status === "ok") {
-      const totalSkills = r1.data.skills.categories.reduce((sum, c) => sum + c.items.length, 0);
-      if (totalSkills >= 3) {
-        const warnings = isResumeSuspiciouslyThin(r1.data);
-        if (warnings.length > 0) console.warn("[parseResumeWithVision] Tier 1 ok but thin:", warnings);
-        return r1;
-      }
-      console.log("[parseResumeWithVision] Tier 1 thin skills → Tier 2 file");
-    } else if (r1.status === "truncated") {
-      console.log(`[parseResumeWithVision] Tier 1 truncated → Tier 3 condense (${flashModel})`);
-      return callModelFile(pdfBuffer, flashModel, true);
-    } else {
-      console.log(`[parseResumeWithVision] Tier 1 error:${r1.reason} → Tier 2 (${flashModel})`);
-    }
-  } else {
-    console.log("[parseResumeWithVision] No extractable text — scanned PDF, skipping to Tier 2");
+  const pdf = mime === "application/pdf";
+  let text: string;
+  try {
+    if (pdf) text = await extractPdfText(pdfBuffer);
+    else if (mime === "application/msword") {
+      const WordExtractor = require("word-extractor") as new () => {
+        extract: (file: Buffer) => Promise<{ getBody: () => string }>;
+      };
+      text = (await new WordExtractor().extract(pdfBuffer)).getBody();
+    } else if (mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+      text = (await (await import("mammoth")).extractRawText({ buffer: pdfBuffer })).value;
+    } else throw new Error();
+  } catch {
+    throw new AIError("Could not read this document. Upload a PDF or an unprotected Word file.", 422);
   }
-
-  // Tier 2 — file-based vision parse
-  const r2 = await callModelFile(pdfBuffer, flashModel, false);
-  if (r2.status === "ok") return r2;
-  if (r2.status === "truncated") {
-    console.log(`[parseResumeWithVision] Tier 2 truncated → Tier 3 condense (${flashModel})`);
-    return callModelFile(pdfBuffer, flashModel, true);
-  }
-
-  console.log(`[parseResumeWithVision] All tiers exhausted — ${r2.status}:${r2.reason}`);
-  return r2;
+  text = text.trim().slice(0, 40000);
+  if (!pdf && !text) throw new AIError("No text found in this Word document. Try a PDF.", 422);
+  const hasText = !pdf || text.length >= 150;
+  const { result } = await runAI(
+    hasText ? "text" : "pdf",
+    {
+      system: SYSTEM_PROMPT,
+      user: hasText ? USER_PROMPT + "\nRESUME TEXT:\n" + text : USER_PROMPT,
+      pdf: hasText ? undefined : pdfBuffer,
+      temperature: 0.1,
+      max_tokens: MAX_OUTPUT_TOKENS,
+      fallback: pdf
+        ? { system: SYSTEM_PROMPT + condenseInstructions(), pdf: pdfBuffer, user: USER_PROMPT }
+        : { system: SYSTEM_PROMPT + condenseInstructions() },
+    },
+    (raw, retryAvailable) => {
+      const parsed = parseAndValidate(raw);
+      if (parsed.status !== "ok")
+        throw new AIError(
+          "The AI returned an incomplete resume. Retry or choose another model in AI Providers.",
+          422,
+        );
+      if (hasText && retryAvailable && parsed.data.skills.categories.flatMap((c) => c.items).length < 3)
+        throw new AIError();
+      return parsed;
+    },
+    userId,
+  );
+  return result;
 }
